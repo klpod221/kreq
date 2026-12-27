@@ -1,0 +1,34 @@
+[package]
+name = "kreq-app"
+version.workspace = true
+description = "Pure-Rust GPUI API Client in the klpod221 ecosystem"
+license.workspace = true
+authors.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "kreq"
+path = "src/main.rs"
+
+[dependencies]
+kreq-core = { path = "../kreq-core" }
+klpod221-ui = { git = "https://github.com/klpod221/klpod221-ui", features = ["full"] }
+gpui.workspace = true
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11", "font-kit"] }
+tokio.workspace = true
+tokio-util.workspace = true
+async-channel.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+dirs.workspace = true
+open = "5"
+log.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+rust-embed = { version = "8", features = ["include-exclude"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

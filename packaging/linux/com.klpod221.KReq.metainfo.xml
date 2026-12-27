@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.klpod221.KReq</id>
+  <name>KReq</name>
+  <summary>Pure-Rust GPUI API Client</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>
+      KReq is a fast, lightweight API client built in pure Rust with GPUI and the
+      shared klpod221-ui design system.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.klpod221.KReq.desktop</launchable>
+  <developer id="com.klpod221">
+    <name>klpod221</name>
+  </developer>
+</component>

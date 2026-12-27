@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=KReq
+Comment=Pure-Rust GPUI API Client in the klpod221 ecosystem
+Exec=kreq
+Icon=com.klpod221.KReq
+Terminal=false
+Type=Application
+Categories=Development;Network;
+StartupWMClass=com.klpod221.KReq
+Keywords=api;http;rest;curl;openapi;swagger;postman;client;

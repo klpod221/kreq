@@ -1,0 +1,257 @@
+// Copyright (C) 2026 Bùi Thanh Xuân (klpod221)
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use crate::state::{app_store, workspace_store, ResponseSubTab};
+use crate::theme::Theme;
+use crate::ui::{
+    alert_box, empty_state, AlertKind, Badge, Button, ControlSize, ProgressBar, TabItem, Tabs,
+    ToastKind,
+};
+use gpui::{
+    div, px, App, ClipboardItem, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled,
+};
+
+pub fn render_response_panel(cx: &App) -> impl IntoElement {
+    let c = Theme::active(cx).colors;
+    let ws_ent = workspace_store(cx);
+    let ws = ws_ent.read(cx);
+
+    let Some(tab) = ws.active_tab() else {
+        return div().flex_1().bg(c.bg_primary);
+    };
+
+    if tab.loading {
+        let ws_cancel = ws_ent.clone();
+        return div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .bg(c.bg_primary)
+            .p_6()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(
+                div()
+                    .w(px(260.0))
+                    .child(ProgressBar::new(0.65).size(ControlSize::Sm)),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(c.text_muted)
+                    .child("Sending request..."),
+            )
+            .child(
+                Button::new("resp-cancel-btn", "Cancel")
+                    .danger()
+                    .sm()
+                    .icon("square")
+                    .on_click(move |_, cx| {
+                        ws_cancel.update(cx, |w, cx| w.cancel_active_request(cx));
+                    }),
+            );
+    }
+
+    if let Some(err) = &tab.error {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .bg(c.bg_primary)
+            .p_4()
+            .child(alert_box(AlertKind::Error, err.clone()));
+    }
+
+    let Some(resp) = &tab.response else {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .bg(c.bg_primary)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(empty_state(
+                "zap",
+                "Ready to send",
+                "Enter a URL above and click Send (or press Ctrl+Enter).",
+                None,
+            ));
+    };
+
+    let status_label = if resp.status_text.is_empty() {
+        resp.status.to_string()
+    } else {
+        format!("{} {}", resp.status, resp.status_text)
+    };
+    let status_badge = {
+        let b = Badge::new(status_label).sm();
+        if (200..300).contains(&resp.status) {
+            b.success()
+        } else if resp.status >= 400 {
+            b.danger()
+        } else {
+            b.accent()
+        }
+    };
+
+    let time_text = format!("{} ms", resp.elapsed_ms);
+    let size_text = resp.format_size();
+    let header_count = resp.headers.len();
+    let active_sub = tab.active_res_tab;
+    let pretty = tab.pretty_response;
+    let headers = resp.headers.clone();
+    let copy_text = if pretty {
+        resp.pretty_body()
+    } else {
+        resp.body_text_lossy()
+    };
+
+    let response_editor = ws.response_editor.clone();
+    let ws_body = ws_ent.clone();
+    let ws_hdrs = ws_ent.clone();
+    let ws_pretty = ws_ent.clone();
+
+    let summary_bar = div()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(c.border_subtle)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(status_badge)
+                .child(div().text_xs().text_color(c.text_muted).child(time_text))
+                .child(div().text_xs().text_color(c.text_muted).child(size_text)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    Button::new("resp-pretty-toggle", if pretty { "Pretty" } else { "Raw" })
+                        .xs()
+                        .active(pretty)
+                        .on_click(move |_, cx| {
+                            ws_pretty.update(cx, |w, cx| w.toggle_pretty_response(cx));
+                        }),
+                )
+                .child(
+                    Button::new("resp-copy-btn", "Copy")
+                        .xs()
+                        .icon("copy")
+                        .on_click(move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                            app_store(cx).update(cx, |s, cx| {
+                                s.push_toast(ToastKind::Success, "Response copied", cx);
+                            });
+                        }),
+                ),
+        );
+
+    let sub_tabs = div()
+        .px_3()
+        .border_b_1()
+        .border_color(c.border_subtle)
+        .child(
+            Tabs::underline()
+                .size(ControlSize::Sm)
+                .item(
+                    TabItem::new("res-sub-body", "Body")
+                        .active(active_sub == ResponseSubTab::Body)
+                        .on_click(move |_, cx| {
+                            ws_body.update(cx, |w, cx| w.set_res_subtab(ResponseSubTab::Body, cx));
+                        }),
+                )
+                .item(
+                    TabItem::new("res-sub-headers", "Headers")
+                        .badge(header_count.to_string())
+                        .active(active_sub == ResponseSubTab::Headers)
+                        .on_click(move |_, cx| {
+                            ws_hdrs
+                                .update(cx, |w, cx| w.set_res_subtab(ResponseSubTab::Headers, cx));
+                        }),
+                ),
+        );
+
+    let content = match active_sub {
+        ResponseSubTab::Body => div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(response_editor)
+            .into_any_element(),
+        ResponseSubTab::Headers => div()
+            .id("resp-headers-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_3()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .border_1()
+                    .border_color(c.border_subtle)
+                    .rounded_md()
+                    .overflow_hidden()
+                    .children(headers.into_iter().enumerate().map(|(idx, (k, v))| {
+                        div()
+                            .px_3()
+                            .py_1p5()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .bg(if idx % 2 == 0 {
+                                c.bg_secondary
+                            } else {
+                                c.bg_tertiary
+                            })
+                            .border_b_1()
+                            .border_color(c.border_subtle)
+                            .child(
+                                div()
+                                    .w(px(180.0))
+                                    .flex_shrink_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c.accent)
+                                    .child(k),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(c.text_secondary)
+                                    .child(v),
+                            )
+                    })),
+            )
+            .into_any_element(),
+    };
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .bg(c.bg_primary)
+        .child(summary_bar)
+        .child(sub_tabs)
+        .child(content)
+}
