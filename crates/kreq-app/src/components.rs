@@ -4,6 +4,7 @@
 pub mod environments;
 pub mod import_export;
 pub mod mcp;
+pub mod realtime;
 pub mod request;
 pub mod response;
 pub mod settings;

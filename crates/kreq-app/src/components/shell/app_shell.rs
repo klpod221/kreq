@@ -4,6 +4,7 @@
 use crate::components::environments::{CollectionSettingsModal, EnvironmentModal};
 use crate::components::import_export::{CodeGenModal, ImportModal};
 use crate::components::mcp::McpTesterModal;
+use crate::components::realtime::RealtimeModal;
 use crate::components::request::{render_request_panel, render_url_bar};
 use crate::components::response::render_response_panel;
 use crate::components::settings::SettingsModal;
@@ -58,6 +59,9 @@ impl AppShell {
                     }
                     ActiveModal::McpTester => {
                         Some((desired, AnyView::from(cx.new(McpTesterModal::new))))
+                    }
+                    ActiveModal::RealtimeClient => {
+                        Some((desired, AnyView::from(cx.new(RealtimeModal::new))))
                     }
                     ActiveModal::CollectionSettings(cid) => Some((
                         ActiveModal::CollectionSettings(cid.clone()),

@@ -6,6 +6,7 @@ pub mod http;
 pub mod importers;
 pub mod mcp;
 pub mod models;
+pub mod realtime;
 pub mod services;
 pub mod state;
 pub mod storage;
@@ -18,6 +19,10 @@ pub use mcp::{
     McpTransport,
 };
 pub use models::*;
+pub use realtime::{
+    connect_sse, connect_websocket, extract_ai_delta, RealtimeProtocol, SseParser, StreamDirection,
+    StreamEvent,
+};
 pub use state::AppState;
 pub use storage::{DatabaseService, StorageError};
 pub use variables::{apply_query_params, parse_query_params, resolve_template};

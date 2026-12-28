@@ -74,6 +74,12 @@ impl Render for CommandPaletteModal {
                 ActiveModalAction::OpenModal(ActiveModal::McpTester),
             ),
             (
+                "Open WebSocket / SSE Client",
+                "",
+                "radio",
+                ActiveModalAction::OpenModal(ActiveModal::RealtimeClient),
+            ),
+            (
                 "Manage Environments",
                 "",
                 "layers",

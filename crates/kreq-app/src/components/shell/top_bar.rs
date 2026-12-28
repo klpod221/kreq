@@ -56,6 +56,7 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
     let store_env_modal = store_entity.clone();
     let store_import = store_entity.clone();
     let store_mcp = store_entity.clone();
+    let store_rt = store_entity.clone();
     let store_cmd = store_entity.clone();
     let store_settings = store_entity.clone();
     let store_layout = store_entity.clone();
@@ -265,6 +266,15 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
                         .on_click(move |_, cx| {
                             store_mcp
                                 .update(cx, |s, cx| s.open_modal(ActiveModal::McpTester, cx));
+                        }),
+                )
+                .child(
+                    Button::icon_only("topbar-rt-btn", "radio")
+                        .xs()
+                        .active(active_modal == ActiveModal::RealtimeClient)
+                        .on_click(move |_, cx| {
+                            store_rt
+                                .update(cx, |s, cx| s.open_modal(ActiveModal::RealtimeClient, cx));
                         }),
                 )
                 .child(

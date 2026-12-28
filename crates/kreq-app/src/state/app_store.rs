@@ -30,6 +30,7 @@ pub enum ActiveModal {
     Settings,
     CommandPalette,
     McpTester,
+    RealtimeClient,
     CollectionSettings(String),
     ConfirmCloseTab(String),
 }
