@@ -1,6 +1,7 @@
 #!/bin/bash
 # ------------------------------------------
-# Script to update version and recreate tag to trigger GitHub Actions release
+# Shared script to update version and recreate tag to trigger GitHub Actions release
+# Supports both stable (vX.Y.Z) and prerelease (vX.Y.Z-beta.1) tags.
 # Written by klpod221 - github.com/klpod221
 # ------------------------------------------
 
@@ -10,16 +11,24 @@ SEPARATOR="=========================================="
 
 if [[ $# -ne 1 || -z "${1:-}" ]]; then
     echo "Usage: $0 <tag-name>"
-    echo "Example: $0 v0.1.0"
-    echo "Example: $0 v0.1.0-beta.1"
+    echo "Example: $0 v0.2.0"
+    echo "Example: $0 v0.2.0-beta.1"
     exit 1
 fi
 
 TAG="$1"
 
+# Auto-detect app/repo name from git remote (falls back to current directory name)
+REMOTE_URL="$(git remote get-url origin 2>/dev/null || true)"
+if [[ -n "$REMOTE_URL" ]]; then
+    APP_NAME="$(basename -s .git "$REMOTE_URL")"
+else
+    APP_NAME="$(basename "$PWD")"
+fi
+
 # Validate tag format (semver with optional prerelease suffix)
 if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-    echo "⚠️  Warning: Tag should follow format vX.Y.Z or vX.Y.Z-prerelease (e.g., v0.1.0, v0.1.0-beta.1)"
+    echo "⚠️  Warning: Tag should follow format vX.Y.Z or vX.Y.Z-prerelease (e.g., v0.2.0, v0.2.0-beta.1)"
     read -p "Continue anyway? (y/n): " CONTINUE
     if [[ "$CONTINUE" != "y" ]]; then
         exit 0
@@ -27,7 +36,7 @@ if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
 fi
 
 echo "$SEPARATOR"
-echo "  Update Version to match Tag: $TAG"
+echo "  [$APP_NAME] Update Version to match Tag: $TAG"
 echo "$SEPARATOR"
 echo ""
 
@@ -39,11 +48,14 @@ rm -f Cargo.toml.bak
 FILES_TO_ADD=("Cargo.toml" "Cargo.lock")
 
 if [[ "$VERSION" != *-* ]]; then
-    echo "🔄 Updating AUR PKGBUILDs to $VERSION..."
-    sed -i.bak -E "s/^pkgver=.*/pkgver=$VERSION/; s/^pkgrel=.*/pkgrel=1/" packaging/aur/kreq/PKGBUILD
-    sed -i.bak -E "s/^pkgver=.*/pkgver=$VERSION/; s/^pkgrel=.*/pkgrel=1/" packaging/aur/kreq-bin/PKGBUILD
-    rm -f packaging/aur/kreq/PKGBUILD.bak packaging/aur/kreq-bin/PKGBUILD.bak
-    FILES_TO_ADD+=("packaging/aur/kreq/PKGBUILD" "packaging/aur/kreq-bin/PKGBUILD")
+    for pkg in "packaging/aur/${APP_NAME}/PKGBUILD" "packaging/aur/${APP_NAME}-bin/PKGBUILD"; do
+        if [[ -f "$pkg" ]]; then
+            echo "🔄 Updating $pkg to $VERSION..."
+            sed -i.bak -E "s/^pkgver=.*/pkgver=$VERSION/; s/^pkgrel=.*/pkgrel=1/" "$pkg"
+            rm -f "${pkg}.bak"
+            FILES_TO_ADD+=("$pkg")
+        fi
+    done
 else
     echo "ℹ️  Prerelease detected ($VERSION); skipping AUR PKGBUILD version bump."
 fi
@@ -99,4 +111,4 @@ echo ""
 echo "🚀 GitHub Actions workflow should start running soon."
 echo ""
 echo "View the workflow at:"
-echo "https://github.com/klpod221/kreq/actions"
+echo "https://github.com/klpod221/${APP_NAME}/actions"
