@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.2.0] - 2026-12-28
 
 ### Added
+- **Encrypted Environment Vault (`klpod221-vault`)**: Environment variables (API keys, tokens, secrets) are transparently encrypted at rest in SQLite using **AES-256-GCM** (`kreq-vault:v1:`), storing the master key in the **OS Keychain** with automatic fallback to a mode-`0600` local keyfile, plus a live Vault status badge in the Environments modal.
 - **Unified `HTTP` / `WebSocket` / `MCP` Workspace Tabs**: Create and save WebSocket and MCP (Streamable HTTP & Stdio) requests directly in Collections & History, sharing `{{var}}` Environments and Collection Auth (`Inherit`) & Headers.
 - **Automatic HTTP Streaming (`SSE` / `NDJSON` / AI Stream)**: Sending a request that returns `text/event-stream` or `application/(x-)ndjson` automatically switches the Response Panel to the live **Stream** tab with a **Stop** button and **AI Stream Preview** (OpenAI, Anthropic, Gemini, Ollama).
 - **Auto-Parse cURL in URL Bar**: Paste any single-line or multi-line `curl` command directly into the URL bar to auto-fill Method, URL, Params, Headers, Auth, and Body.
