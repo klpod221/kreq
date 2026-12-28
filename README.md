@@ -1,7 +1,7 @@
 <div align="center">
     <img src="crates/kreq-app/assets/images/logo_250.png" alt="KReq Logo" width="96" />
     <h1>KReq: Modern Pure-Rust API Client</h1>
-    <p>A fast, lightweight desktop API client with multi-tab HTTP workbench, environments, collections, code generation, and multi-format OpenAPI/Swagger/Postman/Insomnia/cURL importing built in Pure Rust with GPUI.</p>
+    <p>A fast, lightweight desktop API client with unified HTTP / WebSocket / MCP tabs, live AI streaming (SSE & NDJSON), auto-parsed cURL, encrypted secret vault, collections, and multi-format importing built in Pure Rust with GPUI.</p>
     <img src="https://img.shields.io/github/last-commit/klpod221/kreq?style=for-the-badge&color=84cc16&labelColor=111827" alt="Last Commit">
     <img src="https://img.shields.io/github/stars/klpod221/kreq?style=for-the-badge&color=facc15&labelColor=111827" alt="GitHub Stars">
     <img src="https://img.shields.io/github/repo-size/klpod221/kreq?style=for-the-badge&color=a78bfa&labelColor=111827" alt="Repo Size">
@@ -18,25 +18,23 @@
 
 ## 📝 Description
 
-**KReq** is a modern, GPU-accelerated API client crafted in **Pure Rust** with **GPUI** and the shared **[klpod221-ui](https://github.com/klpod221/klpod221-ui)** design system. Designed as part of the same desktop ecosystem as [Kerminal](https://github.com/klpod221/kerminal), it brings a calm native aesthetic, instant startup, low memory footprint, and local-first SQLite persistence—without Electron bloat.
+**KReq** is a modern, GPU-accelerated API client crafted in **Pure Rust** with **GPUI** and the shared **[klpod221-kit](https://github.com/klpod221/klpod221-kit)** ecosystem foundation. Built alongside [Kerminal](https://github.com/klpod221/kerminal), it delivers a calm native aesthetic, instant startup, low memory footprint, and encrypted local-first SQLite persistence—without Electron bloat.
 
-Perfect for backend engineers, full-stack developers, and anyone who wants a crisp, keyboard-friendly REST client that imports straight from cURL, OpenAPI/Swagger, Postman, or Insomnia.
+Perfect for backend engineers, AI developers, and anyone who wants one crisp, keyboard-friendly desktop tool for **REST/GraphQL**, **AI streaming (OpenAI / Anthropic / Gemini / Ollama)**, **WebSocket**, and **MCP servers**.
 
 ## 🚀 Table Of Content
 
 - [📝 Description](#-description)
 - [🚀 Table Of Content](#-table-of-content)
 - [✨ Features](#-features)
-  - [🚀 Request \& Response Workbench](#-request--response-workbench)
+  - [🚀 Unified HTTP / WebSocket / MCP Workbench](#-unified-http--websocket--mcp-workbench)
+  - [🤖 Live AI Streaming (SSE \& NDJSON)](#-live-ai-streaming-sse--ndjson)
   - [📥 Multi-Format API Importer \& Code Generation](#-multi-format-api-importer--code-generation)
-  - [🗂️ Collections, Environments \& History](#️-collections-environments--history)
+  - [🗂️ Collections, Environments \& Encrypted Vault](#️-collections-environments--encrypted-vault)
   - [🎨 User Interface \& Ecosystem](#-user-interface--ecosystem)
 - [⌨️ Keyboard Shortcuts](#️-keyboard-shortcuts)
+- [📦 Installation](#-installation)
 - [🚀 Development](#-development)
-  - [Prerequisites](#prerequisites)
-  - [Installation](#installation)
-  - [Project Structure](#project-structure)
-  - [Key Technologies](#key-technologies)
 - [🤝 Contributing](#-contributing)
 - [📝 License](#-license)
 - [👤 Author](#-author)
@@ -46,14 +44,25 @@ Perfect for backend engineers, full-stack developers, and anyone who wants a cri
 
 ## ✨ Features
 
-### 🚀 Request & Response Workbench
-- Multi-tab HTTP workbench (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`) with dirty-state indicators
-- Toggleable horizontal and vertical split layout with a resizable sidebar
+### 🚀 Unified HTTP / WebSocket / MCP Workbench
+- **First-class `HTTP` / `WS` / `MCP` tabs**: save WebSocket and MCP requests right inside Collections & History, sharing `{{var}}` Environments and Collection Auth (`Inherit`) & Headers
+- **`Collection / [folder /] Request Name` breadcrumb bar**: rename requests inline (`Enter` to save), open Collection Settings in one click, and toggle **Auto Save** (800ms debounced silent save)
+- **Auto-parse cURL in URL bar**: paste any single-line or multi-line `curl` command directly into the address bar to auto-fill Method, URL, Params, Headers, Auth, and Body
+- Toggleable horizontal and vertical split layout with a resizable sidebar and dirty-tab close confirmation
 - **2-way URL ↔ Params sync**: editing query parameters updates the URL bar and vice versa
-- Full authentication support: **None**, **Bearer Token**, **Basic Auth**, and **API Key** (Header or Query Param)
-- Flexible request bodies: **None**, **JSON** (with one-click **Format JSON**), **Raw** (custom `Content-Type`), and **Form URL-Encoded**
-- Async execution on Tokio with **`CancellationToken`** support so in-flight requests can be cancelled immediately
-- Rich response viewer with status, timing (`ms`), and size badges, **`Pretty` / `Raw`** toggle, clipboard copy, syntax-highlighted read-only `CodeEditor` (auto-detected from `Content-Type`), and response headers table
+- Full authentication support: **Inherit from Collection**, **None**, **Bearer Token**, **Basic Auth**, and **API Key** (Header or Query Param)
+- Flexible request bodies: **None**, **JSON** (with **Format JSON**), **Raw**, **Form URL-Encoded**, **Multipart Form-Data** (text & files), **Binary File**, and **GraphQL** (query + variables)
+- Session **Cookie Jar** & Response Cookies tab, global + per-request **Proxy**, **Response Search (`Ctrl+F`)**, and native file dialogs (**Save Response**, **Open File**, **Export to File**)
+- **MCP Server Workbench**: discover and test **Streamable HTTP** and **Stdio** MCP servers (`Tools` / `Resources` / `Prompts`), auto-generate JSON arguments from `inputSchema`, and toggle **`Formatted` / `Raw`** output (automatically unwrapping embedded JSON in `content[].text`)
+- Async execution on Tokio with immediate **`CancellationToken`** cancellation
+
+### 🤖 Live AI Streaming (SSE & NDJSON)
+- Sending any HTTP request that responds with `text/event-stream` or `application/(x-)ndjson` automatically switches the Response Panel to the live **`Stream`** tab with a **`Stop`** button
+- Built-in **AI Stream Preview** assembles streamed token deltas in real time with one-click Copy:
+  - **OpenAI** Chat Completions & Responses API
+  - **Anthropic** Messages
+  - **Gemini** (`alt=sse`)
+  - **Ollama** NDJSON (`/api/chat` & `/api/generate`)
 
 ### 📥 Multi-Format API Importer & Code Generation
 - Auto-detecting **Import API / Document** modal supporting:
@@ -63,20 +72,22 @@ Perfect for backend engineers, full-stack developers, and anyone who wants a cri
   - **`Postman Collection v2.1`** (recursive folder flattening, auth, params, headers, body)
   - **`Insomnia v4`** export JSON
   - **`KReq`** native export JSON
-  - Direct **Import from URL** (e.g. `http://localhost:8000/openapi.json`)
+  - Direct **Import from URL** or **Open File**
 - **Code Snippet Generator** (`</>`) exporting any request to **`cURL`**, **`Fetch (JS)`**, **`Rust (reqwest)`**, and **`Python (requests)`**
 
-### 🗂️ Collections, Environments & History
+### 🗂️ Collections, Environments & Encrypted Vault
 - Local-first **SQLite** storage (`dirs::data_dir()/kreq/kreq.db`) with automatic migrations
-- Collapsible **Collections** sidebar with search filtering, inline collection creation, and right-click context menus (`New Request`, `Duplicate`, `Copy as cURL`, `Copy Export JSON`, `Delete`)
-- Automatic request **History** (up to 200 recent entries) with method/status badges and one-click restore
+- Collapsible **Collections** sidebar with **nested folder grouping** (`Set Folder...`), Collection-level default Auth (`Inherit`) & Headers, search filtering, and right-click context menus
+- **JSONPath variable extraction** (`Extract` tab) for response chaining between requests
 - **Environments** manager and TopBar quick-switcher with `{{var_name}}` interpolation and dynamic variables (`{{$uuid}}`, `{{$timestamp}}`, `{{$randomInt}}`)
+- **Encrypted Secret Vault (`klpod221-vault`)**: Environment variables are transparently encrypted at rest in SQLite with **AES-256-GCM**, storing the master key in the **OS Keychain** (with automatic mode-`0600` local keyfile fallback)
+- Automatic request **History** (up to 200 recent entries) with method/status badges and one-click restore
 
 ### 🎨 User Interface & Ecosystem
-- Powered by **[klpod221-ui](https://github.com/klpod221/klpod221-ui)** for consistent typography, `ControlSize` scale, and components across klpod221's apps
-- Default **Lime** accent (`#84cc16` dark / `#65a30d` light) derived from the KReq logo, with **Light / Dark** toggle and accent color picker in **Settings → Appearance**
-- Unified **Settings** modal (Appearance, HTTP Defaults, Shortcuts, About) matching Kerminal's layout
-- **Command Palette** (`Ctrl+K`) for instant actions and fuzzy jumping to saved requests
+- Powered by **[klpod221-kit](https://github.com/klpod221/klpod221-kit)** (`klpod221-core`, `klpod221-vault`, `klpod221-ui`, `klpod221-gpui`)
+- Default **Lime** accent (`#84cc16` dark / `#65a30d` light) with **Light / Dark** toggle and accent color picker in **Settings → Appearance**
+- Built-in **Auto-Updater** checking GitHub Releases (TopBar badge + **Settings → About**)
+- **Command Palette** (`Ctrl+K`) for instant actions, new `HTTP`/`WS`/`MCP` tabs, and fuzzy jumping to saved requests
 
 ## ⌨️ Keyboard Shortcuts
 
@@ -86,9 +97,21 @@ Perfect for backend engineers, full-stack developers, and anyone who wants a cri
 | `Ctrl+S` | Save active request |
 | `Ctrl+T` | New request tab |
 | `Ctrl+W` | Close active tab |
+| `Ctrl+F` | Search response body |
 | `Ctrl+K` | Open Command Palette |
 | `Ctrl+B` | Toggle sidebar |
 | `Esc` | Close active modal |
+
+## 📦 Installation
+
+### Arch Linux (AUR)
+```bash
+yay -S kreq-bin   # prebuilt binary (recommended)
+yay -S kreq       # build from source
+```
+
+### Other Platforms
+Download the latest release for **Linux** (`.AppImage`, `.deb`, `.rpm`, `.tar.gz`, Flatpak), **macOS** (`.dmg`), and **Windows** (`.exe`, `.msi`, `.zip`) from [GitHub Releases](https://github.com/klpod221/kreq/releases).
 
 ## 🚀 Development
 
@@ -96,50 +119,39 @@ Perfect for backend engineers, full-stack developers, and anyone who wants a cri
 - **Rust** (latest stable, with `cargo`)
 - **System libraries** (Linux): Wayland/X11, Vulkan/OpenGL, `fontconfig`, and `libxkbcommon` development headers
 
-### Installation
+### Build & Run
 
-1. Clone the repository
 ```bash
 git clone https://github.com/klpod221/kreq.git
 cd kreq
-```
 
-2. Run in development mode
-```bash
+# Run in development mode
 cargo run -p kreq-app
-```
 
-3. Run architecture check and tests
-```bash
-cargo run -p xtask -- check-arch
-cargo test -p kreq-core
+# Run architecture check, check, tests, and clippy
+cargo xtask ci
 cargo clippy --workspace --all-targets
-```
 
-4. Build for production
-```bash
+# Build release binary
 cargo build --release
 ```
 
-The compiled binary will be available at `target/release/kreq`.
-
 ### Project Structure
 
-KReq is organized as a Pure Rust Cargo Workspace mirroring [Kerminal](https://github.com/klpod221/kerminal):
-
-- **`crates/kreq-core`**: Pure Rust domain logic (HTTP executor via `reqwest`, `{{var}}` resolver, 2-way query sync, multi-format importers, code generator, and SQLite storage via `sqlx`) with zero UI dependencies.
-- **`crates/kreq-app`**: Main desktop binary (`kreq`) built with GPUI 0.3 and `klpod221-ui`, composing `AppShell`, `TopBar`, resizable `SidebarView`, Request/Response workbench, and modals.
-- **`xtask`**: Developer tooling (`cargo run -p xtask -- check-arch` enforces that `kreq-core` never depends on GPUI or UI crates).
+- **`crates/kreq-core`**: Pure Rust domain logic (HTTP & streaming engine, WebSocket client, MCP client, JSONPath extractor, `{{var}}` resolver, multi-format importers, codegen, `SecretVault`, and SQLite storage) with zero UI dependencies.
+- **`crates/kreq-app`**: Desktop binary (`kreq`) built with GPUI 0.3, `klpod221-ui`, and `klpod221-gpui`.
+- **`xtask`**: Developer tooling (`cargo xtask ci` enforces architecture boundaries, checks, and tests).
 
 ### Key Technologies
 
 | Layer | Technology | Purpose |
 | --- | --- | --- |
 | UI Framework | GPUI 0.3 | GPU-accelerated native desktop UI |
-| Design System | `klpod221-ui` | Shared components, `CodeEditor`, `KeyValueTable`, `Tabs`, and `Theme` |
-| Core & Async | Rust + Tokio | Native performance, concurrency, and request cancellation |
-| HTTP Client | `reqwest` + `rustls-tls` | HTTP execution, compression, cookies, and TLS |
-| Storage | SQLite (`sqlx`) | Local-first persistence for collections, environments, history, and settings |
+| Ecosystem Kit | `klpod221-kit` | `klpod221-core`, `klpod221-vault`, `klpod221-ui`, `klpod221-gpui` |
+| Core & Async | Rust + Tokio | Concurrency, live streaming, and request cancellation |
+| HTTP & WS | `reqwest` + `tokio-tungstenite` | HTTP/SSE/NDJSON streaming, cookies, proxy, and WebSocket |
+| Storage | SQLite (`sqlx`) | Local-first persistence with encrypted Environment Vault |
+| Native Dialogs | `rfd` | Cross-platform Open / Save file pickers |
 | Spec Parsing | `serde_json` + `serde_yaml_ng` | OpenAPI 3.x, Swagger 2.0, Postman, Insomnia, and native JSON |
 
 ## 🤝 Contributing
@@ -167,8 +179,8 @@ This project is licensed under the [GPL-3.0 License](https://www.gnu.org/license
 ## 🙏 Acknowledgments
 
 - **GPUI** - For the GPU-accelerated Rust UI framework
-- **klpod221-ui** - For the shared GPUI component library & theme engine
-- **reqwest** - For the ergonomic async HTTP client in Rust
+- **klpod221-kit** - For the shared design tokens, core utils, vault, and GPUI components
+- **reqwest** & **tokio-tungstenite** - For async HTTP streaming and WebSocket support
 - **SQLx** - For async SQLite persistence
 - **Lucide** - For the crisp icon set
 

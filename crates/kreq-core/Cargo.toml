@@ -19,7 +19,7 @@ dirs.workspace = true
 regex.workspace = true
 base64.workspace = true
 log.workspace = true
-klpod221-vault = { version = "0.3.0", features = ["keychain"] }
+klpod221-vault = { version = "0.4.0", features = ["keychain"] }
 url = "2"
 percent-encoding = "2"
 futures-util = "0.3"

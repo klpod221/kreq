@@ -4,14 +4,14 @@
 use crate::state::{app_store, workspace_store, ResponseSubTab};
 use crate::theme::Theme;
 use crate::ui::{
-    alert_box, empty_state, AlertKind, Badge, Button, ControlSize, ProgressBar, TabItem, Tabs,
-    ToastKind,
+    alert_box, context_menu_store, empty_state, AlertKind, Badge, Button, ContextMenuItem,
+    ControlSize, ProgressBar, TabItem, Tabs, ToastKind,
 };
 use chrono::{DateTime, Local};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, App, ClipboardItem, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled,
+    div, px, App, ClipboardItem, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled,
 };
 use kreq_core::models::RequestProtocol;
 use kreq_core::realtime::{StreamDirection, StreamEvent};
@@ -426,6 +426,14 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
     let copy_text_btn = copy_text.clone();
     let save_bytes = resp.body_bytes.clone();
     let save_filename = resp.detected_filename();
+    let is_html = resp.headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("content-type") && v.to_ascii_lowercase().contains("html")
+    }) || {
+        let t = resp.body_text_lossy();
+        let tl = t.trim_start().to_ascii_lowercase();
+        tl.starts_with("<!doctype html") || tl.starts_with("<html")
+    };
+    let preview_bytes = resp.body_bytes.clone();
 
     let search_open = ws.resp_search_open;
     let search_input = ws.resp_search_input.clone();
@@ -489,6 +497,27 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
                             .icon("square")
                             .on_click(move |_, cx| {
                                 ws_stop.update(cx, |w, cx| w.cancel_active_request(cx));
+                            }),
+                    )
+                })
+                .when(is_html, |el| {
+                    el.child(
+                        Button::new("resp-open-browser", "Open in Browser")
+                            .xs()
+                            .icon("external-link")
+                            .on_click(move |_, cx| {
+                                let path = std::env::temp_dir().join("kreq-preview.html");
+                                let res = std::fs::write(&path, &preview_bytes)
+                                    .and_then(|()| open::that(&path));
+                                if let Err(e) = res {
+                                    app_store(cx).update(cx, |s, cx| {
+                                        s.push_toast(
+                                            ToastKind::Error,
+                                            format!("Preview failed: {e}"),
+                                            cx,
+                                        );
+                                    });
+                                }
                             }),
                     )
                 })
@@ -652,11 +681,29 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
                                 .flex()
                                 .flex_col()
                                 .gap_0p5()
-                                .children(matching_lines.into_iter().map(|line| {
+                                .children(matching_lines.into_iter().enumerate().map(|(hit_idx, line)| {
+                                    let line_copy = line.clone();
                                     div()
+                                        .id(SharedString::from(format!("resp-hit-{hit_idx}")))
+                                        .px_1()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c.surface_hover))
                                         .text_xs()
                                         .text_color(c.text_secondary)
                                         .truncate()
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                line_copy.clone(),
+                                            ));
+                                            app_store(cx).update(cx, |s, cx| {
+                                                s.push_toast(
+                                                    ToastKind::Success,
+                                                    "Copied matched line",
+                                                    cx,
+                                                );
+                                            });
+                                        })
                                         .child(line)
                                 })),
                         );
@@ -680,7 +727,10 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
                     .rounded_md()
                     .overflow_hidden()
                     .children(headers.into_iter().enumerate().map(|(idx, (k, v))| {
+                        let val_copy = v.clone();
+                        let pair_copy = format!("{k}: {v}");
                         div()
+                            .id(SharedString::from(format!("resp-hdr-{idx}")))
                             .px_3()
                             .py_1p5()
                             .flex()
@@ -693,6 +743,35 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
                             })
                             .border_b_1()
                             .border_color(c.border_subtle)
+                            .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                                let vc = val_copy.clone();
+                                let pc = pair_copy.clone();
+                                let items = vec![
+                                    ContextMenuItem::new(
+                                        "hdr-copy-val",
+                                        "Copy Value",
+                                        move |_, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                vc.clone(),
+                                            ));
+                                        },
+                                    )
+                                    .icon("copy"),
+                                    ContextMenuItem::new(
+                                        "hdr-copy-pair",
+                                        "Copy Header Line",
+                                        move |_, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                pc.clone(),
+                                            ));
+                                        },
+                                    )
+                                    .icon("copy"),
+                                ];
+                                let pos = ev.position;
+                                context_menu_store(cx).update(cx, |m, cx| m.show(pos, items, cx));
+                                cx.stop_propagation();
+                            })
                             .child(
                                 div()
                                     .w(px(180.0))
@@ -754,7 +833,10 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
                                 )
                                 .trim()
                                 .to_string();
+                                let ck_val_copy = ck.value.clone();
+                                let ck_pair_copy = format!("{}={}", ck.name, ck.value);
                                 div()
+                                    .id(SharedString::from(format!("resp-ck-{idx}")))
                                     .px_3()
                                     .py_1p5()
                                     .flex()
@@ -767,6 +849,36 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
                                     })
                                     .border_b_1()
                                     .border_color(c.border_subtle)
+                                    .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                                        let vc = ck_val_copy.clone();
+                                        let pc = ck_pair_copy.clone();
+                                        let items = vec![
+                                            ContextMenuItem::new(
+                                                "ck-copy-val",
+                                                "Copy Value",
+                                                move |_, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(vc.clone()),
+                                                    );
+                                                },
+                                            )
+                                            .icon("copy"),
+                                            ContextMenuItem::new(
+                                                "ck-copy-pair",
+                                                "Copy name=value",
+                                                move |_, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(pc.clone()),
+                                                    );
+                                                },
+                                            )
+                                            .icon("copy"),
+                                        ];
+                                        let pos = ev.position;
+                                        context_menu_store(cx)
+                                            .update(cx, |m, cx| m.show(pos, items, cx));
+                                        cx.stop_propagation();
+                                    })
                                     .child(
                                         div()
                                             .w(px(140.0))

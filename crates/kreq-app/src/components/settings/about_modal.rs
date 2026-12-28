@@ -6,7 +6,7 @@ use crate::theme::{Theme, ThemeColors};
 use crate::ui::{icon, Badge, Button};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, px, rgb, rgba, Context, FontWeight,
+    div, img, px, rgb, rgba, Context, FontWeight,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window,
 };
@@ -88,11 +88,6 @@ impl Render for AboutModal {
         let pink_text = rgb(if theme.is_light { PINK_TEXT_LIGHT } else { PINK_TEXT });
         let amber_text = rgb(if theme.is_light { AMBER_TEXT_LIGHT } else { AMBER_TEXT });
         let rose_text = rgb(if theme.is_light { ROSE_TEXT_LIGHT } else { ROSE_TEXT });
-        let card_grad_end = if theme.is_light {
-            c.bg_tertiary
-        } else {
-            rgba(0x18181bb3)
-        };
 
         div()
             .id("about-scroll")
@@ -198,7 +193,7 @@ impl Render for AboutModal {
                         "https://klpod221.com",
                         c,
                     ))
-                    .child(div().h(px(1.0)).w_full().bg(c.border_subtle))
+                    .child(crate::ui::divider(cx))
                     .child(info_link_row(
                         "github",
                         "Repository",
@@ -213,11 +208,7 @@ impl Render for AboutModal {
                     .rounded_xl()
                     .border_1()
                     .border_color(c.border_subtle)
-                    .bg(linear_gradient(
-                        180.0,
-                        linear_color_stop(c.bg_tertiary, 0.0),
-                        linear_color_stop(card_grad_end, 1.0),
-                    ))
+                    .bg(c.bg_secondary)
                     .p_4()
                     .flex()
                     .flex_col()

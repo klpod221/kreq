@@ -16,15 +16,20 @@ use crate::ui::{
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, AnyView, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, Render, Styled, Window,
+    div, AnyView, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Styled, Window,
 };
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 pub struct AppShell {
     focus_handle: FocusHandle,
     sidebar: Entity<SidebarView>,
     active_modal: Option<(ActiveModal, AnyView)>,
     resizing_sidebar: bool,
+    resizing_workbench: bool,
+    workbench_ratio: f32,
+    workbench_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
 }
 
 impl AppShell {
@@ -76,6 +81,9 @@ impl AppShell {
             sidebar,
             active_modal: None,
             resizing_sidebar: false,
+            resizing_workbench: false,
+            workbench_ratio: 0.5,
+            workbench_bounds: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -152,7 +160,11 @@ impl Render for AppShell {
 
         let self_move = cx.entity().clone();
         let self_up = cx.entity().clone();
+        let self_up_out = cx.entity().clone();
         let self_drag = cx.entity().clone();
+        let self_wb_drag = cx.entity().clone();
+        let wb_bounds_ref = self.workbench_bounds.clone();
+        let wb_ratio = self.workbench_ratio.clamp(0.2, 0.8);
         let store_toast = store_ent.clone();
 
         let workbench = div()
@@ -164,19 +176,63 @@ impl Render for AppShell {
             .child(render_url_bar(cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
                     .flex()
                     .when(layout_horizontal, |el| el.flex_row())
                     .when(!layout_horizontal, |el| el.flex_col())
-                    .child(render_request_panel(cx))
-                    .child(if layout_horizontal {
-                        ResizeHandle::vertical("workbench-split-h")
-                    } else {
-                        ResizeHandle::horizontal("workbench-split-v")
-                    })
-                    .child(render_response_panel(cx)),
+                    .child(
+                        gpui::canvas(
+                            |_, _, _| {},
+                            move |bounds, _, _, _| {
+                                *wb_bounds_ref.lock() = Some(bounds);
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .when(layout_horizontal, |el| el.w(gpui::relative(wb_ratio)))
+                            .when(!layout_horizontal, |el| el.h(gpui::relative(wb_ratio)))
+                            .child(render_request_panel(cx)),
+                    )
+                    .child(
+                        (if layout_horizontal {
+                            ResizeHandle::vertical("workbench-split-h")
+                        } else {
+                            ResizeHandle::horizontal("workbench-split-v")
+                        })
+                        .active(self.resizing_workbench)
+                        .on_mouse_down(move |ev, _, cx| {
+                            self_wb_drag.update(cx, |this, cx| {
+                                if ev.click_count >= 2 {
+                                    this.workbench_ratio = 0.5;
+                                    this.resizing_workbench = false;
+                                } else {
+                                    this.resizing_workbench = true;
+                                }
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(render_response_panel(cx)),
+                    ),
             );
 
         let root = div()
@@ -191,19 +247,58 @@ impl Render for AppShell {
             .when_some(theme.ui_font_family().cloned(), |el, font| el.font_family(font))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
-                let is_resizing = self_move.read(cx).resizing_sidebar;
-                if is_resizing {
+                let (is_resizing_sb, is_resizing_wb, wb_bounds) = {
+                    let s = self_move.read(cx);
+                    (
+                        s.resizing_sidebar,
+                        s.resizing_workbench,
+                        *s.workbench_bounds.lock(),
+                    )
+                };
+                if is_resizing_sb {
                     let new_w = f32::from(event.position.x).clamp(180.0, 420.0);
                     app_store(cx).update(cx, |s, cx| {
                         s.sidebar_width = new_w;
                         cx.notify();
                     });
+                } else if is_resizing_wb {
+                    if let Some(bounds) = wb_bounds {
+                        let ratio = if layout_horizontal {
+                            let w = f32::from(bounds.size.width).max(1.0);
+                            (f32::from(event.position.x - bounds.origin.x) / w).clamp(0.2, 0.8)
+                        } else {
+                            let h = f32::from(bounds.size.height).max(1.0);
+                            (f32::from(event.position.y - bounds.origin.y) / h).clamp(0.2, 0.8)
+                        };
+                        self_move.update(cx, |this, cx| {
+                            this.workbench_ratio = ratio;
+                            cx.notify();
+                        });
+                    }
                 }
             })
             .on_mouse_up(gpui::MouseButton::Left, move |_, _, cx| {
-                if self_up.read(cx).resizing_sidebar {
+                let any_resizing = {
+                    let s = self_up.read(cx);
+                    s.resizing_sidebar || s.resizing_workbench
+                };
+                if any_resizing {
                     self_up.update(cx, |this, cx| {
                         this.resizing_sidebar = false;
+                        this.resizing_workbench = false;
+                        cx.notify();
+                    });
+                }
+            })
+            .on_mouse_up_out(gpui::MouseButton::Left, move |_, _, cx| {
+                let any_resizing = {
+                    let s = self_up_out.read(cx);
+                    s.resizing_sidebar || s.resizing_workbench
+                };
+                if any_resizing {
+                    self_up_out.update(cx, |this, cx| {
+                        this.resizing_sidebar = false;
+                        this.resizing_workbench = false;
                         cx.notify();
                     });
                 }

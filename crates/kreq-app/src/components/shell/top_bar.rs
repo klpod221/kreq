@@ -3,7 +3,10 @@
 
 use crate::state::{app_store, workspace_store, ActiveModal};
 use crate::theme::Theme;
-use crate::ui::{icon, select_field_sized, Button, ControlSize, SelectOption};
+use crate::ui::{
+    context_menu_store, icon, select_field_sized, Button, ContextMenuItem, ControlSize,
+    SelectOption,
+};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, img, px, rgb, App, FontWeight, InteractiveElement, IntoElement, MouseButton,
@@ -106,7 +109,8 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
                 ),
         )
         // Center: request tabs + new tab button
-        .child(
+        .child({
+            let ws_dbl = ws_entity.clone();
             div()
                 .id("topbar-tabs-scroll")
                 .flex_1()
@@ -117,11 +121,21 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
                 .gap_1()
                 .px_2()
                 .overflow_x_scroll()
+                .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                    if ev.click_count >= 2 {
+                        ws_dbl.update(cx, |w, cx| w.new_tab(cx));
+                        cx.stop_propagation();
+                    }
+                })
                 .children(tab_items.into_iter().map(
                     |(tab_id, method, name, method_hex, is_active, dirty)| {
                         let ws_sel = ws_entity.clone();
+                        let ws_mid = ws_entity.clone();
+                        let ws_ctx = ws_entity.clone();
                         let ws_close = ws_entity.clone();
                         let id_sel = tab_id.clone();
+                        let id_mid = tab_id.clone();
+                        let id_ctx = tab_id.clone();
                         let id_close = tab_id.clone();
 
                         div()
@@ -138,17 +152,66 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
                             .bg(if is_active {
                                 c.bg_secondary
                             } else {
-                                gpui::rgba(0x00000000)
+                                gpui::Rgba::from(gpui::transparent_black())
                             })
                             .border_1()
                             .border_color(if is_active {
                                 c.border_strong
                             } else {
-                                gpui::rgba(0x00000000)
+                                gpui::Rgba::from(gpui::transparent_black())
                             })
                             .hover(|s| s.bg(c.surface_hover))
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 ws_sel.update(cx, |w, cx| w.select_tab(id_sel.clone(), cx));
+                                cx.stop_propagation();
+                            })
+                            .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
+                                ws_mid.update(cx, |w, cx| w.close_tab(id_mid.clone(), cx));
+                                cx.stop_propagation();
+                            })
+                            .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                                let ws_save = ws_ctx.clone();
+                                let ws_c = ws_ctx.clone();
+                                let ws_co = ws_ctx.clone();
+                                let id_save = id_ctx.clone();
+                                let id_c = id_ctx.clone();
+                                let id_co = id_ctx.clone();
+                                let items = vec![
+                                    ContextMenuItem::new("tab-save", "Save", move |_, cx| {
+                                        ws_save.update(cx, |w, cx| {
+                                            w.select_tab(id_save.clone(), cx);
+                                            w.save_active_request(cx);
+                                        });
+                                    })
+                                    .icon("save")
+                                    .shortcut("Ctrl+S"),
+                                    ContextMenuItem::new("tab-close", "Close Tab", move |_, cx| {
+                                        ws_c.update(cx, |w, cx| w.close_tab(id_c.clone(), cx));
+                                    })
+                                    .icon("x")
+                                    .divider_before(),
+                                    ContextMenuItem::new(
+                                        "tab-close-others",
+                                        "Close Other Tabs",
+                                        move |_, cx| {
+                                            ws_co.update(cx, |w, cx| {
+                                                let others: Vec<String> = w
+                                                    .tabs
+                                                    .iter()
+                                                    .filter(|t| t.id != id_co)
+                                                    .map(|t| t.id.clone())
+                                                    .collect();
+                                                for oid in others {
+                                                    w.close_tab(oid, cx);
+                                                }
+                                            });
+                                        },
+                                    )
+                                    .danger(true),
+                                ];
+                                let pos = ev.position;
+                                context_menu_store(cx).update(cx, |m, cx| m.show(pos, items, cx));
+                                cx.stop_propagation();
                             })
                             .child(
                                 div()
@@ -223,8 +286,8 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
                                 w.new_tab_with_protocol(RequestProtocol::Mcp, cx)
                             });
                         }),
-                ),
-        )
+                )
+        })
         // Right: env selector + actions + layout toggle + settings
         .child(
             div()

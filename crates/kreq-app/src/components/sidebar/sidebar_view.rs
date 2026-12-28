@@ -14,7 +14,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window,
 };
 use kreq_core::importers::{export_kreq_json, generate_curl};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 pub struct SidebarView {
     search_input: Entity<TextInput>,
@@ -22,6 +22,7 @@ pub struct SidebarView {
     folder_input: Entity<TextInput>,
     adding_collection: bool,
     editing_folder_req_id: Option<String>,
+    collapsed_folders: HashSet<(String, String)>,
 }
 
 impl SidebarView {
@@ -92,6 +93,7 @@ impl SidebarView {
             folder_input,
             adding_collection: false,
             editing_folder_req_id: None,
+            collapsed_folders: HashSet::new(),
         }
     }
 }
@@ -767,17 +769,63 @@ impl Render for SidebarView {
                                                         .gap_1()
                                                         .children(folder_reqs.into_iter().map(render_req))
                                                 } else {
+                                                    let col_id_f = col.id.clone();
+                                                    let folder_key = (col_id_f, folder.clone());
+                                                    let is_folder_collapsed =
+                                                        self_view.read(cx).collapsed_folders.contains(&folder_key);
+                                                    let self_toggle_f = self_view.clone();
+                                                    let folder_key_toggle = folder_key.clone();
                                                     div()
                                                         .flex()
                                                         .flex_col()
                                                         .gap_0p5()
                                                         .child(
                                                             div()
+                                                                .id(SharedString::from(format!(
+                                                                    "folder-{}-{}",
+                                                                    folder_key.0, folder_key.1
+                                                                )))
                                                                 .flex()
                                                                 .items_center()
                                                                 .gap_1()
                                                                 .px_1p5()
                                                                 .py_0p5()
+                                                                .rounded_sm()
+                                                                .cursor_pointer()
+                                                                .hover(|s| s.bg(c.surface_hover))
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    move |_, _, cx| {
+                                                                        self_toggle_f.update(
+                                                                            cx,
+                                                                            |this, cx| {
+                                                                                if !this
+                                                                                    .collapsed_folders
+                                                                                    .remove(
+                                                                                        &folder_key_toggle,
+                                                                                    )
+                                                                                {
+                                                                                    this.collapsed_folders
+                                                                                        .insert(
+                                                                                            folder_key_toggle
+                                                                                                .clone(),
+                                                                                        );
+                                                                                }
+                                                                                cx.notify();
+                                                                            },
+                                                                        );
+                                                                        cx.stop_propagation();
+                                                                    },
+                                                                )
+                                                                .child(icon(
+                                                                    if is_folder_collapsed {
+                                                                        "chevron-right"
+                                                                    } else {
+                                                                        "chevron-down"
+                                                                    },
+                                                                    11.0,
+                                                                    c.text_muted,
+                                                                ))
                                                                 .child(icon(
                                                                     "folder",
                                                                     11.0,
@@ -794,18 +842,20 @@ impl Render for SidebarView {
                                                                         .child(folder),
                                                                 ),
                                                         )
-                                                        .child(
-                                                            div()
-                                                                .pl_3()
-                                                                .flex()
-                                                                .flex_col()
-                                                                .gap_1()
-                                                                .children(
-                                                                    folder_reqs
-                                                                        .into_iter()
-                                                                        .map(render_req),
-                                                                ),
-                                                        )
+                                                        .when(!is_folder_collapsed, |el| {
+                                                            el.child(
+                                                                div()
+                                                                    .pl_3()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .gap_1()
+                                                                    .children(
+                                                                        folder_reqs
+                                                                            .into_iter()
+                                                                            .map(render_req),
+                                                                    ),
+                                                            )
+                                                        })
                                                 }
                                             }),
                                         ),
@@ -851,6 +901,8 @@ impl Render for SidebarView {
                                 }
                             });
 
+                            let entry_ctx = entry.clone();
+                            let entry_url = entry.url.clone();
                             ListRow::new(SharedString::from(format!("hist-{}", entry.id)))
                                 .compact()
                                 .leading(
@@ -880,6 +932,34 @@ impl Render for SidebarView {
                                     workspace_store(cx).update(cx, |w, cx| {
                                         w.open_history_entry(entry_open.clone(), cx)
                                     });
+                                })
+                                .on_right_click(move |pos, _, cx| {
+                                    let e_open = entry_ctx.clone();
+                                    let url_copy = entry_url.clone();
+                                    let items = vec![
+                                        ContextMenuItem::new(
+                                            "hist-open",
+                                            "Open in Tab",
+                                            move |_, cx| {
+                                                workspace_store(cx).update(cx, |w, cx| {
+                                                    w.open_history_entry(e_open.clone(), cx)
+                                                });
+                                            },
+                                        )
+                                        .icon("plus"),
+                                        ContextMenuItem::new(
+                                            "hist-copy-url",
+                                            "Copy URL",
+                                            move |_, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    url_copy.clone(),
+                                                ));
+                                            },
+                                        )
+                                        .icon("copy"),
+                                    ];
+                                    context_menu_store(cx)
+                                        .update(cx, |m, cx| m.show(pos, items, cx));
                                 })
                         }))
                     }),
