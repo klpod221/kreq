@@ -5,6 +5,16 @@ All notable changes to **KReq** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-28
+
+### Added
+- **`Collection / Request Name` Breadcrumb Bar**: Added an editable breadcrumb bar above the URL bar with inline request renaming (`Enter` to save) and clickable Collection Settings link.
+- **MCP `Formatted` / `Raw` Toggle & Auto-Schema Args**: MCP tool outputs now unwrap and pretty-print embedded JSON inside `content[].text` by default (with a `Raw` toggle), and selecting a tool auto-generates a JSON arguments skeleton from `inputSchema`.
+- **Auto Save**: Added a persisted **Auto Save** toggle (breadcrumb bar + **Settings → HTTP Defaults**) with 800ms debounced silent saving for saved requests.
+
+### Fixed
+- Fixed missing flex-column layout on MCP `CodeEditor` wrappers so JSON arguments and tool outputs render at full height.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added
