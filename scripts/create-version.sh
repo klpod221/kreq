@@ -48,7 +48,22 @@ else
     echo "ℹ️  Prerelease detected ($VERSION); skipping AUR PKGBUILD version bump."
 fi
 
+LOCAL_CARGO_CONFIG=".cargo/config.toml"
+LOCAL_CARGO_CONFIG_BAK=".cargo/config.toml.release-bak"
+restore_cargo_config() {
+    if [[ -f "$LOCAL_CARGO_CONFIG_BAK" ]]; then
+        mv "$LOCAL_CARGO_CONFIG_BAK" "$LOCAL_CARGO_CONFIG"
+    fi
+}
+trap restore_cargo_config EXIT
+
+if [[ -f "$LOCAL_CARGO_CONFIG" ]]; then
+    echo "ℹ️  Temporarily disabling local $LOCAL_CARGO_CONFIG so Cargo.lock pins git dependencies..."
+    mv "$LOCAL_CARGO_CONFIG" "$LOCAL_CARGO_CONFIG_BAK"
+fi
+
 cargo check --workspace
+restore_cargo_config
 
 echo "$SEPARATOR"
 echo "  Committing Version Update"
