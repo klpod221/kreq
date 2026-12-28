@@ -8,7 +8,10 @@ use gpui::{App, AppContext, Context, Entity, Global};
 use kreq_core::extract::run_extract_rules;
 use kreq_core::http::{resolve_request_headers, send_request_streaming, HttpStreamUpdate};
 use kreq_core::importers::parse_curl;
-use kreq_core::mcp::{mcp_call_tool, mcp_discover, McpDiscovery, McpTransport};
+use kreq_core::mcp::{
+    format_mcp_tool_result, mcp_call_tool, mcp_discover, sample_args_from_schema, McpDiscovery,
+    McpTransport,
+};
 use kreq_core::models::{
     resolve_effective_request, AuthConfig, BodyConfig, BodyKind, ExtractRule, HistoryEntry,
     HttpMethod, HttpResponse, KeyValueRow, MultipartField, RequestData, RequestProtocol,
@@ -121,6 +124,18 @@ pub struct RequestTabState {
     pub mcp_calling: bool,
     pub mcp_result_tab: McpResultTab,
     pub mcp_last_output: Option<String>,
+    pub mcp_last_raw: Option<serde_json::Value>,
+    pub mcp_formatted: bool,
+}
+
+fn mcp_display_output(tab: &RequestTabState) -> Option<(String, &'static str)> {
+    let raw = tab.mcp_last_raw.as_ref()?;
+    if tab.mcp_formatted {
+        Some(format_mcp_tool_result(raw))
+    } else {
+        let pretty = serde_json::to_string_pretty(raw).unwrap_or_else(|_| raw.to_string());
+        Some((pretty, "result.json"))
+    }
 }
 
 impl RequestTabState {
@@ -161,6 +176,8 @@ impl RequestTabState {
             mcp_calling: false,
             mcp_result_tab: McpResultTab::Tools,
             mcp_last_output: None,
+            mcp_last_raw: None,
+            mcp_formatted: true,
         }
     }
 }
@@ -193,6 +210,7 @@ pub struct WorkspaceStore {
     pub mcp_args_input: Entity<TextInput>,
     pub mcp_tool_args_editor: Entity<CodeEditor>,
     pub resp_search_open: bool,
+    auto_save_seq: u64,
     syncing: bool,
 }
 
@@ -386,6 +404,7 @@ impl WorkspaceStore {
                                 tab.request.mcp_args = val;
                                 tab.dirty = true;
                             }
+                            this.schedule_auto_save(cx);
                         });
                     }
                 })
@@ -406,6 +425,7 @@ impl WorkspaceStore {
                             tab.custom_name = !val.trim().is_empty();
                             tab.dirty = true;
                         }
+                        this.schedule_auto_save(cx);
                         cx.notify();
                     });
                 }
@@ -445,6 +465,7 @@ impl WorkspaceStore {
             mcp_args_input,
             mcp_tool_args_editor,
             resp_search_open: false,
+            auto_save_seq: 0,
             syncing: false,
         }
     }
@@ -626,12 +647,12 @@ impl WorkspaceStore {
             .update(cx, |i, cx| i.set_value(mcp_args_val, cx));
 
         if req.protocol == RequestProtocol::Mcp {
-            let out = self
+            let (out, lang) = self
                 .active_tab()
-                .and_then(|t| t.mcp_last_output.clone())
-                .unwrap_or_default();
+                .and_then(mcp_display_output)
+                .unwrap_or_else(|| (String::new(), "result.json"));
             self.response_editor.update(cx, |e, cx| {
-                e.set_language("result.json", cx);
+                e.set_language(lang, cx);
                 e.reset_content(&out, cx);
             });
         } else {
@@ -705,6 +726,7 @@ impl WorkspaceStore {
                 .update(cx, |i, cx| i.set_value(name, cx));
         }
         self.syncing = false;
+        self.schedule_auto_save(cx);
         cx.notify();
     }
 
@@ -724,6 +746,7 @@ impl WorkspaceStore {
             tab.dirty = true;
         }
         self.syncing = false;
+        self.schedule_auto_save(cx);
         cx.notify();
     }
 
@@ -736,6 +759,7 @@ impl WorkspaceStore {
             tab.request.headers = headers;
             tab.dirty = true;
         }
+        self.schedule_auto_save(cx);
         cx.notify();
     }
 
@@ -750,6 +774,7 @@ impl WorkspaceStore {
             }
             tab.dirty = true;
         }
+        self.schedule_auto_save(cx);
         cx.notify();
     }
 
@@ -761,6 +786,7 @@ impl WorkspaceStore {
         if let Some(tab) = self.active_tab_mut() {
             tab.dirty = true;
         }
+        self.schedule_auto_save(cx);
         cx.notify();
     }
 
@@ -769,6 +795,7 @@ impl WorkspaceStore {
             tab.request.method = method;
             tab.dirty = true;
         }
+        self.schedule_auto_save(cx);
         cx.notify();
     }
 
@@ -1124,6 +1151,7 @@ impl WorkspaceStore {
             RequestProtocol::WebSocket | RequestProtocol::Mcp => RequestSubTab::Body,
         };
         self.load_active_editors(cx);
+        self.schedule_auto_save(cx);
         cx.notify();
     }
 
@@ -1138,6 +1166,7 @@ impl WorkspaceStore {
             }
         }
         self.load_active_editors(cx);
+        self.schedule_auto_save(cx);
         cx.notify();
     }
 
@@ -1149,8 +1178,38 @@ impl WorkspaceStore {
     }
 
     pub fn select_mcp_tool(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if let Some(tab) = self.active_tab_mut() {
+        let sample = if let Some(tab) = self.active_tab_mut() {
             tab.mcp_selected_tool = Some(idx);
+            tab.mcp_discovery
+                .as_ref()
+                .and_then(|d| d.tools.get(idx))
+                .map(|t| sample_args_from_schema(&t.input_schema))
+        } else {
+            None
+        };
+        if let Some(json) = sample {
+            self.mcp_tool_args_editor.update(cx, |e, cx| {
+                e.set_language("args.json", cx);
+                e.reset_content(&json, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_mcp_formatted(&mut self, cx: &mut Context<Self>) {
+        let display = if let Some(tab) = self.active_tab_mut() {
+            tab.mcp_formatted = !tab.mcp_formatted;
+            let disp = mcp_display_output(tab);
+            tab.mcp_last_output = disp.as_ref().map(|(s, _)| s.clone());
+            disp
+        } else {
+            None
+        };
+        if let Some((text, lang)) = display {
+            self.response_editor.update(cx, |e, cx| {
+                e.set_language(lang, cx);
+                e.reset_content(&text, cx);
+            });
         }
         cx.notify();
     }
@@ -1166,6 +1225,14 @@ impl WorkspaceStore {
     pub fn select_tab(&mut self, id: String, cx: &mut Context<Self>) {
         if self.active_tab_id == id {
             return;
+        }
+        let auto_save = app_store(cx).read(cx).settings.auto_save;
+        if auto_save
+            && self
+                .active_tab()
+                .is_some_and(|t| t.saved_request_id.is_some() && t.dirty)
+        {
+            self.save_active_request_internal(true, cx);
         }
         self.flush_active_editors(cx);
         self.active_tab_id = id;
@@ -1399,6 +1466,8 @@ impl WorkspaceStore {
                     cx,
                     async move { mcp_discover(&transport).await },
                     move |this, res, cx| {
+                        let is_active = this.active_tab_id == tab_id;
+                        let mut sample = None;
                         if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
                             tab.loading = false;
                             tab.cancel_token = None;
@@ -1406,12 +1475,24 @@ impl WorkspaceStore {
                                 Ok(disc) => {
                                     tab.mcp_selected_tool =
                                         (!disc.tools.is_empty()).then_some(0);
+                                    sample = disc
+                                        .tools
+                                        .first()
+                                        .map(|t| sample_args_from_schema(&t.input_schema));
                                     tab.mcp_discovery = Some(disc);
                                     tab.error = None;
                                 }
                                 Err(e) => {
                                     tab.error = Some(e);
                                 }
+                            }
+                        }
+                        if is_active {
+                            if let Some(json) = sample {
+                                this.mcp_tool_args_editor.update(cx, |e, cx| {
+                                    e.set_language("args.json", cx);
+                                    e.reset_content(&json, cx);
+                                });
                             }
                         }
                         cx.notify();
@@ -1680,15 +1761,15 @@ impl WorkspaceStore {
             },
             move |this, res, cx| {
                 let is_active = this.active_tab_id == tab_id;
-                let mut out_text = None;
+                let mut out_display = None;
                 if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
                     tab.mcp_calling = false;
                     match res {
                         Ok(val) => {
-                            let pretty = serde_json::to_string_pretty(&val)
-                                .unwrap_or_else(|_| val.to_string());
-                            tab.mcp_last_output = Some(pretty.clone());
-                            out_text = Some(pretty);
+                            tab.mcp_last_raw = Some(val);
+                            let disp = mcp_display_output(tab);
+                            tab.mcp_last_output = disp.as_ref().map(|(s, _)| s.clone());
+                            out_display = disp;
                         }
                         Err(e) => {
                             tab.error = Some(e);
@@ -1696,9 +1777,9 @@ impl WorkspaceStore {
                     }
                 }
                 if is_active {
-                    if let Some(text) = out_text {
+                    if let Some((text, lang)) = out_display {
                         this.response_editor.update(cx, |e, cx| {
-                            e.set_language("result.json", cx);
+                            e.set_language(lang, cx);
                             e.reset_content(&text, cx);
                         });
                     }
@@ -1721,7 +1802,44 @@ impl WorkspaceStore {
         cx.notify();
     }
 
+    pub fn schedule_auto_save(&mut self, cx: &mut Context<Self>) {
+        if !app_store(cx).read(cx).settings.auto_save {
+            return;
+        }
+        let should_save = self
+            .active_tab()
+            .is_some_and(|t| t.saved_request_id.is_some() && t.dirty);
+        if !should_save {
+            return;
+        }
+        self.auto_save_seq = self.auto_save_seq.wrapping_add(1);
+        let seq = self.auto_save_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(800))
+                .await;
+            let _ = this.update(cx, |w, cx| {
+                if w.auto_save_seq != seq {
+                    return;
+                }
+                if !app_store(cx).read(cx).settings.auto_save {
+                    return;
+                }
+                if w.active_tab()
+                    .is_some_and(|t| t.saved_request_id.is_some() && t.dirty)
+                {
+                    w.save_active_request_internal(true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn save_active_request(&mut self, cx: &mut Context<Self>) {
+        self.save_active_request_internal(false, cx);
+    }
+
+    fn save_active_request_internal(&mut self, silent: bool, cx: &mut Context<Self>) {
         self.flush_active_editors(cx);
         let Some(tab) = self.active_tab() else {
             return;
@@ -1737,14 +1855,16 @@ impl WorkspaceStore {
         let ws = Arc::new(cx.entity().clone());
 
         app_store(cx).update(cx, |s, cx| {
-            s.save_request(
+            s.save_request_with_options(
                 saved_id,
                 name,
                 req,
+                silent,
                 move |new_saved_id, cx| {
                     ws.update(cx, |w, cx| {
                         if let Some(t) = w.tabs.iter_mut().find(|t| t.id == tab_id) {
                             t.saved_request_id = Some(new_saved_id);
+                            t.custom_name = true;
                             t.dirty = false;
                         }
                         cx.notify();

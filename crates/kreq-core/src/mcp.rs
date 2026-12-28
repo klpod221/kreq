@@ -415,6 +415,67 @@ fn parse_prompts(val: Value) -> Vec<McpPrompt> {
         .unwrap_or_default()
 }
 
+/// Unwraps MCP `content[].text` items for readable display. If there is a single text item
+/// containing valid JSON, it is pretty-printed as `result.json`.
+pub fn format_mcp_tool_result(val: &Value) -> (String, &'static str) {
+    let texts: Vec<&str> = val
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if texts.len() == 1 {
+        let single = texts[0];
+        if let Ok(inner) = serde_json::from_str::<Value>(single) {
+            let pretty =
+                serde_json::to_string_pretty(&inner).unwrap_or_else(|_| single.to_string());
+            return (pretty, "result.json");
+        }
+        return (single.to_string(), "result.txt");
+    }
+    if !texts.is_empty() {
+        return (texts.join("\n\n"), "result.txt");
+    }
+    let pretty = serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string());
+    (pretty, "result.json")
+}
+
+/// Generates a skeleton JSON arguments object from an MCP tool's JSON Schema `inputSchema`.
+pub fn sample_args_from_schema(schema: &Value) -> String {
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return "{}".to_string();
+    };
+    if props.is_empty() {
+        return "{}".to_string();
+    }
+    let mut map = serde_json::Map::new();
+    for (k, prop) in props {
+        let val = if let Some(def) = prop.get("default") {
+            def.clone()
+        } else if let Some(first_enum) = prop
+            .get("enum")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+        {
+            first_enum.clone()
+        } else {
+            match prop.get("type").and_then(Value::as_str) {
+                Some("integer") | Some("number") => json!(0),
+                Some("boolean") => json!(false),
+                Some("array") => json!([]),
+                Some("object") => json!({}),
+                _ => json!(""),
+            }
+        };
+        map.insert(k.clone(), val);
+    }
+    serde_json::to_string_pretty(&Value::Object(map)).unwrap_or_else(|_| "{}".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,5 +548,52 @@ mod tests {
         assert_eq!(out["content"][0]["text"], "pong");
 
         server.abort();
+    }
+
+    #[test]
+    fn formats_mcp_tool_result_unwrapping_embedded_json() {
+        let wrapped = json!({
+            "content": [
+                { "type": "text", "text": "{\"terminals\":[{\"id\":\"t1\"}]}" }
+            ],
+            "isError": false
+        });
+        let (text, lang) = format_mcp_tool_result(&wrapped);
+        assert_eq!(lang, "result.json");
+        assert!(text.contains("\"terminals\""));
+        assert!(text.contains('\n'));
+        assert!(!text.contains("\\\""));
+
+        let plain = json!({
+            "content": [
+                { "type": "text", "text": "hello world" }
+            ]
+        });
+        let (ptext, plang) = format_mcp_tool_result(&plain);
+        assert_eq!(plang, "result.txt");
+        assert_eq!(ptext, "hello world");
+    }
+
+    #[test]
+    fn generates_sample_args_from_input_schema() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "terminalId": { "type": "string" },
+                "cols": { "type": "integer", "default": 120 },
+                "force": { "type": "boolean" },
+                "mode": { "type": "string", "enum": ["fast", "safe"] },
+                "tags": { "type": "array" },
+                "meta": { "type": "object" }
+            }
+        });
+        let sample = sample_args_from_schema(&schema);
+        let parsed: Value = serde_json::from_str(&sample).unwrap();
+        assert_eq!(parsed["terminalId"], "");
+        assert_eq!(parsed["cols"], 120);
+        assert_eq!(parsed["force"], false);
+        assert_eq!(parsed["mode"], "fast");
+        assert_eq!(parsed["tags"], json!([]));
+        assert_eq!(parsed["meta"], json!({}));
     }
 }

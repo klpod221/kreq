@@ -20,6 +20,8 @@ pub struct AppSettings {
     pub proxy_url: String,
     #[serde(default = "default_true")]
     pub use_cookie_jar: bool,
+    #[serde(default)]
+    pub auto_save: bool,
 }
 
 impl Default for AppSettings {
@@ -31,6 +33,7 @@ impl Default for AppSettings {
             verify_ssl: true,
             proxy_url: String::new(),
             use_cookie_jar: true,
+            auto_save: false,
         }
     }
 }

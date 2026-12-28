@@ -71,6 +71,8 @@ pub fn render_url_bar(cx: &App) -> impl IntoElement {
         (col, folder)
     };
 
+    let auto_save = app_store(cx).read(cx).settings.auto_save;
+
     let breadcrumb_row = div()
         .w_full()
         .px_3()
@@ -79,59 +81,75 @@ pub fn render_url_bar(cx: &App) -> impl IntoElement {
         .border_color(c.border_subtle)
         .flex()
         .items_center()
-        .gap_1p5()
-        .child(match collection_info {
-            Some((col_id, col_name)) => div()
-                .id("url-bar-breadcrumb-col")
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
                 .flex()
                 .items_center()
-                .gap_1()
-                .px_1p5()
-                .py_0p5()
-                .rounded_sm()
-                .cursor_pointer()
-                .hover(|s| s.bg(c.surface_hover))
-                .on_click(move |_, _, cx| {
-                    let cid = col_id.clone();
-                    app_store(cx).update(cx, |s, cx| {
-                        s.open_modal(ActiveModal::CollectionSettings(cid), cx);
-                    });
+                .gap_1p5()
+                .min_w_0()
+                .child(match collection_info {
+                    Some((col_id, col_name)) => div()
+                        .id("url-bar-breadcrumb-col")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c.surface_hover))
+                        .on_click(move |_, _, cx| {
+                            let cid = col_id.clone();
+                            app_store(cx).update(cx, |s, cx| {
+                                s.open_modal(ActiveModal::CollectionSettings(cid), cx);
+                            });
+                        })
+                        .child(icon("folder", 12.0, c.accent))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c.text_secondary)
+                                .child(col_name),
+                        )
+                        .into_any_element(),
+                    None => div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1()
+                        .child(icon("folder", 12.0, c.text_dim))
+                        .child(div().text_xs().text_color(c.text_dim).child("Unsaved"))
+                        .into_any_element(),
                 })
-                .child(icon("folder", 12.0, c.accent))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c.text_secondary)
-                        .child(col_name),
-                )
-                .into_any_element(),
-            None => div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_1()
-                .child(icon("folder", 12.0, c.text_dim))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(c.text_dim)
-                        .child("Unsaved"),
-                )
-                .into_any_element(),
-        })
-        .when_some(folder_path, |el, folder| {
-            el.child(div().text_xs().text_color(c.text_dim).child("/"))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(c.text_muted)
-                        .child(folder),
-                )
-        })
-        .child(div().text_xs().text_color(c.text_dim).child("/"))
-        .child(div().w(px(280.0)).min_w(px(140.0)).child(request_name_input))
-        .when(dirty, |el| el.child(Badge::new("Modified").xs()));
+                .when_some(folder_path, |el, folder| {
+                    el.child(div().text_xs().text_color(c.text_dim).child("/"))
+                        .child(div().text_xs().text_color(c.text_muted).child(folder))
+                })
+                .child(div().text_xs().text_color(c.text_dim).child("/"))
+                .child(div().w(px(280.0)).min_w(px(140.0)).child(request_name_input))
+                .when(dirty, |el| el.child(Badge::new("Modified").xs())),
+        )
+        .child(
+            Button::new(
+                "url-bar-autosave",
+                if auto_save { "Auto Save: ON" } else { "Auto Save" },
+            )
+            .xs()
+            .active(auto_save)
+            .on_click(move |_, cx| {
+                let mut now_on = false;
+                app_store(cx).update(cx, |s, cx| {
+                    s.toggle_auto_save(cx);
+                    now_on = s.settings.auto_save;
+                });
+                if now_on {
+                    workspace_store(cx).update(cx, |w, cx| w.schedule_auto_save(cx));
+                }
+            }),
+        );
 
     let proto_options = vec![
         SelectOption::new("http", "HTTP"),

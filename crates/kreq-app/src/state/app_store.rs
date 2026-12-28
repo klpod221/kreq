@@ -166,6 +166,26 @@ impl AppStore {
         cx.notify();
     }
 
+    pub fn toggle_auto_save(&mut self, cx: &mut Context<Self>) {
+        self.settings.auto_save = !self.settings.auto_save;
+        let enabled = self.settings.auto_save;
+        let db = self.state.db.clone();
+        let settings = self.settings.clone();
+        self.rt.spawn(async move {
+            let _ = db.save_settings(&settings).await;
+        });
+        self.push_toast(
+            ToastKind::Info,
+            if enabled {
+                "Auto Save ON"
+            } else {
+                "Auto Save OFF"
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         cx.notify();
@@ -500,11 +520,12 @@ impl AppStore {
         );
     }
 
-    pub fn save_request(
+    pub fn save_request_with_options(
         &mut self,
         saved_id: Option<String>,
         name: String,
         request: kreq_core::models::RequestData,
+        silent: bool,
         on_saved: impl FnOnce(String, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -558,7 +579,9 @@ impl AppStore {
                     } else {
                         this.saved_requests.insert(0, req);
                     }
-                    this.push_toast(ToastKind::Success, "Request saved", cx);
+                    if !silent {
+                        this.push_toast(ToastKind::Success, "Request saved", cx);
+                    }
                     on_saved(req_id, cx);
                 }
                 Err(e) => {

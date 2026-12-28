@@ -210,6 +210,7 @@ impl Render for SettingsModal {
                 let s_ssl = store_ent.clone();
                 let s_ck = store_ent.clone();
                 let s_ck_clear = store_ent.clone();
+                let s_auto = store_ent.clone();
                 let s_save = store_ent.clone();
                 let timeout_input = self.timeout_input.clone();
                 let timeout_input_read = self.timeout_input.clone();
@@ -282,6 +283,22 @@ impl Render for SettingsModal {
                                                         },
                                                     )),
                                             ),
+                                    )
+                                    .child(divider(cx))
+                                    .child(
+                                        SettingRow::new("Auto Save")
+                                            .description(
+                                                "Automatically save changes to saved requests.",
+                                            )
+                                            .control(toggle_switch(
+                                                "set-auto-save",
+                                                settings.auto_save,
+                                                move |_, cx| {
+                                                    s_auto.update(cx, |s, cx| {
+                                                        s.toggle_auto_save(cx)
+                                                    });
+                                                },
+                                            )),
                                     )
                                     .child(divider(cx))
                                     .child(

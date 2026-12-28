@@ -19,8 +19,8 @@ pub use http::{
     send_request_with_options, CookieJar, HttpError, HttpStreamUpdate,
 };
 pub use mcp::{
-    mcp_call_tool, mcp_discover, McpDiscovery, McpPrompt, McpResource, McpServerInfo, McpTool,
-    McpTransport,
+    format_mcp_tool_result, mcp_call_tool, mcp_discover, sample_args_from_schema, McpDiscovery,
+    McpPrompt, McpResource, McpServerInfo, McpTool, McpTransport,
 };
 pub use models::*;
 pub use realtime::{

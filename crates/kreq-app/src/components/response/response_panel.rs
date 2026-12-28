@@ -242,8 +242,10 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
             Badge::new(label).sm().success()
         });
         let last_out = tab.mcp_last_output.clone();
+        let mcp_formatted = tab.mcp_formatted;
         let err = tab.error.clone();
         let response_editor = ws.response_editor.clone();
+        let ws_fmt = ws_ent.clone();
 
         return div()
             .flex_1()
@@ -267,15 +269,38 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
                     )
                     .when_some(last_out.clone(), |el, out| {
                         el.child(
-                            Button::new("mcp-resp-copy", "Copy")
-                                .xs()
-                                .icon("copy")
-                                .on_click(move |_, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(out.clone()));
-                                    app_store(cx).update(cx, |s, cx| {
-                                        s.push_toast(ToastKind::Success, "Result copied", cx);
-                                    });
-                                }),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    Button::new(
+                                        "mcp-fmt-toggle",
+                                        if mcp_formatted { "Formatted" } else { "Raw" },
+                                    )
+                                    .xs()
+                                    .active(mcp_formatted)
+                                    .on_click(move |_, cx| {
+                                        ws_fmt.update(cx, |w, cx| w.toggle_mcp_formatted(cx));
+                                    }),
+                                )
+                                .child(
+                                    Button::new("mcp-resp-copy", "Copy")
+                                        .xs()
+                                        .icon("copy")
+                                        .on_click(move |_, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                out.clone(),
+                                            ));
+                                            app_store(cx).update(cx, |s, cx| {
+                                                s.push_toast(
+                                                    ToastKind::Success,
+                                                    "Result copied",
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                ),
                         )
                     }),
             )
