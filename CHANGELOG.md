@@ -5,6 +5,17 @@ All notable changes to **KReq** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-28
+
+### Added
+- **Unified `HTTP` / `WebSocket` / `MCP` Workspace Tabs**: Create and save WebSocket and MCP (Streamable HTTP & Stdio) requests directly in Collections & History, sharing `{{var}}` Environments and Collection Auth (`Inherit`) & Headers.
+- **Automatic HTTP Streaming (`SSE` / `NDJSON` / AI Stream)**: Sending a request that returns `text/event-stream` or `application/(x-)ndjson` automatically switches the Response Panel to the live **Stream** tab with a **Stop** button and **AI Stream Preview** (OpenAI, Anthropic, Gemini, Ollama).
+- **Auto-Parse cURL in URL Bar**: Paste any single-line or multi-line `curl` command directly into the URL bar to auto-fill Method, URL, Params, Headers, Auth, and Body.
+- **Expanded Request Bodies & Codegen**: Added `Multipart Form-Data`, `Binary File`, and `GraphQL` (query + variables) request bodies with matching code generation.
+- **Session Cookies, Proxy & Auto-Updater**: Added persistent Cookie Jar & Response Cookies tab, global + per-request HTTP proxy settings, and update check badge in TopBar & About modal.
+- **Response Chaining & Collection Organization**: Added JSONPath variable extraction (`Extract` tab), nested folder grouping (`Set Folder...`), and Collection-level default Auth (`Inherit`) & Headers.
+- **Workbench Polish**: Native file dialogs (Save Response, Open File import, Export to File), Response Search (`Ctrl+F`), and dirty-tab close confirmation.
+
 ## [0.1.0-beta.1] - 2026-12-28
 
 Initial public beta release of **KReq**, a pure-Rust GPU-accelerated desktop API client built with **GPUI 0.3** and the shared **klpod221-ui** design system.

@@ -3207,7 +3207,7 @@ dependencies = [
 
 [[package]]
 name = "kreq-app"
-version = "0.1.0-beta.1"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "chrono",
@@ -3232,7 +3232,7 @@ dependencies = [
 
 [[package]]
 name = "kreq-core"
-version = "0.1.0-beta.1"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
