@@ -1,0 +1,9 @@
+[alias]
+xtask = "run --package xtask --"
+
+# Local co-development patch — remove once klpod221-core, klpod221-ui, and
+# klpod221-gpui v0.3.0 are published to crates.io.
+[patch.crates-io]
+klpod221-core = { path = "../klpod221-kit/crates/klpod221-core" }
+klpod221-ui = { path = "../klpod221-kit/crates/klpod221-ui" }
+klpod221-gpui = { path = "../klpod221-kit/crates/klpod221-gpui" }

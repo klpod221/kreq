@@ -1,6 +1,5 @@
 /target
 /dist
-.cargo/config.toml
 *.db
 *.db-wal
 *.db-shm

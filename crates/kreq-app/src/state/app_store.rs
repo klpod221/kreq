@@ -1,8 +1,7 @@
 // Copyright (C) 2026 Bùi Thanh Xuân (klpod221)
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::bridge::runtime::TokioRuntime;
-use crate::theme::{ui_tokens, Theme};
+use klpod221_gpui::{apply_theme, TokioRuntime};
 use crate::ui::{ToastKind, ToastMessage};
 use chrono::Utc;
 use gpui::{App, Context, Entity, Global};
@@ -149,15 +148,7 @@ impl AppStore {
             DEFAULT_ACCENT_HEX_DARK
         };
         self.settings.accent_hex = accent;
-        ui_tokens::set_light_theme(self.is_light);
-        let theme = if self.is_light {
-            Theme::light()
-        } else {
-            Theme::dark()
-        }
-        .with_accent(accent)
-        .with_resolved_ui_font(cx);
-        cx.set_global(theme);
+        apply_theme(cx, self.is_light, accent);
 
         let db = self.state.db.clone();
         let settings = self.settings.clone();
@@ -218,15 +209,7 @@ impl AppStore {
             settings.accent_hex
         };
         self.settings = settings.clone();
-        ui_tokens::set_light_theme(self.is_light);
-        let theme = if self.is_light {
-            Theme::light()
-        } else {
-            Theme::dark()
-        }
-        .with_accent(accent)
-        .with_resolved_ui_font(cx);
-        cx.set_global(theme);
+        apply_theme(cx, self.is_light, accent);
 
         let db = self.state.db.clone();
         self.rt.spawn(async move {

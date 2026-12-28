@@ -36,7 +36,7 @@ jobs:
             libdbus-1-dev
 
       - name: Architecture boundary check
-        run: cargo run -p xtask -- check-arch
+        run: cargo xtask arch
 
       - name: Run workspace tests
         run: cargo test --workspace

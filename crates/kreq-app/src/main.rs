@@ -4,20 +4,20 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 mod assets;
-mod bridge;
 mod components;
 mod state;
 
 pub use klpod221_ui::{theme, ui};
 
 use crate::assets::{KReqAssets, FIRA_CODE_NERD_FONT};
-use crate::bridge::runtime::TokioRuntime;
 use crate::components::shell::AppShell;
 use crate::state::{AppStore, AppStoreHandle, WorkspaceStore, WorkspaceStoreHandle};
-use crate::theme::{ui_tokens, Theme};
 use gpui::{
     actions, px, size, App, AppContext, Bounds, Menu, MenuItem, WindowBounds, WindowOptions,
 };
+use klpod221_core::logging::{self, LogConfig};
+use klpod221_gpui::{apply_theme, TokioRuntime};
+use klpod221_ui::{CompositeAssetSource, UiKitAssets};
 use kreq_core::models::DEFAULT_ACCENT_HEX_DARK;
 use kreq_core::state::AppState;
 use std::borrow::Cow;
@@ -48,14 +48,13 @@ fn open_main_window(cx: &mut App) {
 }
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let _log_guard = logging::init(&LogConfig::new(
+        "com.klpod221.kreq",
+        "kreq.log",
+        "warn,kreq=info,kreq_core=info,klpod221_ui=info",
+    ));
 
-    let rt = TokioRuntime::new().expect("failed to start Tokio runtime");
+    let rt = TokioRuntime::new("kreq-tokio", 8).expect("failed to start Tokio runtime");
     let (app_state, settings, collections, saved_requests, environments, history) =
         rt.block_on(async {
             let state = Arc::new(AppState::init().await.expect("failed to initialize AppState"));
@@ -67,7 +66,10 @@ fn main() {
             (state, settings, collections, saved_requests, environments, history)
         });
 
-    let app = gpui_platform::application().with_assets(KReqAssets);
+    let app = gpui_platform::application().with_assets(CompositeAssetSource::new(
+        KReqAssets,
+        UiKitAssets,
+    ));
     app.run(move |cx: &mut App| {
         let _ = cx
             .text_system()
@@ -79,15 +81,7 @@ fn main() {
         } else {
             settings.accent_hex
         };
-        ui_tokens::set_light_theme(is_light);
-        let theme = if is_light {
-            Theme::light()
-        } else {
-            Theme::dark()
-        }
-        .with_accent(accent)
-        .with_resolved_ui_font(cx);
-        cx.set_global(theme);
+        apply_theme(cx, is_light, accent);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![Menu {
