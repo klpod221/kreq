@@ -7,6 +7,7 @@ use chrono::Utc;
 use gpui::{App, AppContext, Context, Entity, Global};
 use kreq_core::extract::run_extract_rules;
 use kreq_core::http::{resolve_request_headers, send_request_streaming, HttpStreamUpdate};
+use kreq_core::importers::parse_curl;
 use kreq_core::mcp::{mcp_call_tool, mcp_discover, McpDiscovery, McpTransport};
 use kreq_core::models::{
     resolve_effective_request, AuthConfig, BodyConfig, BodyKind, ExtractRule, HistoryEntry,
@@ -627,8 +628,26 @@ impl WorkspaceStore {
         if self.syncing {
             return;
         }
-        self.syncing = true;
         let url = self.url_input.read(cx).value().to_string();
+        let trimmed = url.trim();
+        if trimmed.len() > 5 && trimmed[..5].eq_ignore_ascii_case("curl ") {
+            if let Ok(parsed_req) = parse_curl(trimmed) {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.request = parsed_req;
+                    tab.dirty = true;
+                    if tab.saved_request_id.is_none() {
+                        tab.name = derive_tab_name(&tab.request.url, "Untitled Request");
+                    }
+                }
+                self.load_active_editors(cx);
+                app_store(cx).update(cx, |s, cx| {
+                    s.push_toast(ToastKind::Success, "Parsed cURL command", cx);
+                });
+                cx.notify();
+                return;
+            }
+        }
+        self.syncing = true;
         let parsed = parse_query_params(&url);
         self.params_table
             .update(cx, |t, cx| t.set_entries(to_kv_entries(&parsed), cx));

@@ -36,8 +36,17 @@ fn tokenize_shell(input: &str) -> Vec<String> {
                 '\'' => in_single = true,
                 '"' => in_double = true,
                 '\\' => {
-                    if let Some(next) = chars.next() {
-                        cur.push(next);
+                    if let Some(&next) = chars.peek() {
+                        if next.is_whitespace() {
+                            // Flattened multiline cURL pasted into a single-line input:
+                            // `\\\n  ` becomes `\\  ` once newlines are stripped.
+                            chars.next();
+                            if !cur.is_empty() {
+                                tokens.push(std::mem::take(&mut cur));
+                            }
+                        } else if let Some(ch) = chars.next() {
+                            cur.push(ch);
+                        }
                     }
                 }
                 c if c.is_whitespace() => {
@@ -273,4 +282,25 @@ pub fn generate_curl(req: &RequestData, vars: &HashMap<String, String>) -> Strin
     }
 
     parts.join(" \\\n  ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_flattened_multiline_curl_from_url_bar() {
+        let flattened = r#"curl https://api.example.com/v1/chat \  -H "Authorization: Bearer tok123" \  -H "Content-Type: application/json" \  -d '{"stream":true}'"#;
+        let req = parse_curl(flattened).unwrap();
+        assert_eq!(req.method, HttpMethod::Post);
+        assert_eq!(req.url, "https://api.example.com/v1/chat");
+        assert!(req
+            .headers
+            .iter()
+            .any(|h| h.key.eq_ignore_ascii_case("authorization") && h.value == "Bearer tok123"));
+        assert!(matches!(
+            req.body,
+            BodyConfig::Json { ref content } if content.contains("\"stream\":true")
+        ));
+    }
 }
