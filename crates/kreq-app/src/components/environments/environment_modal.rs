@@ -4,8 +4,8 @@
 use crate::state::app_store;
 use crate::theme::Theme;
 use crate::ui::{
-    empty_state, form_field, Button, ControlSize, KeyValueEntry, KeyValueTable, ListRow, Modal,
-    TextInput, TextInputAction,
+    empty_state, form_field, Badge, Button, ControlSize, KeyValueEntry, KeyValueTable, ListRow,
+    Modal, TextInput, TextInputAction,
 };
 use gpui::{
     div, px, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
@@ -116,9 +116,13 @@ impl Render for EnvironmentModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Theme::active(cx).colors;
         let store_ent = app_store(cx);
-        let (envs, active_env_id) = {
+        let (envs, active_env_id, vault_label) = {
             let s = store_ent.read(cx);
-            (s.environments.clone(), s.active_env_id.clone())
+            (
+                s.environments.clone(),
+                s.active_env_id.clone(),
+                s.state.db.vault().backend().label(),
+            )
         };
 
         if self
@@ -252,18 +256,26 @@ impl Render for EnvironmentModal {
                         .border_t_1()
                         .border_color(c.border_subtle)
                         .child(
-                            Button::new("env-delete-btn", "Delete")
-                                .danger()
-                                .sm()
-                                .icon("trash-2")
-                                .on_click(move |_, cx| {
-                                    let id = sel_id.clone();
-                                    app_store(cx).update(cx, |s, cx| s.delete_environment(id, cx));
-                                    self_del.update(cx, |this, cx| {
-                                        this.selected_id = None;
-                                        cx.notify();
-                                    });
-                                }),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(Badge::new(vault_label).xs().success())
+                                .child(
+                                    Button::new("env-delete-btn", "Delete")
+                                        .danger()
+                                        .sm()
+                                        .icon("trash-2")
+                                        .on_click(move |_, cx| {
+                                            let id = sel_id.clone();
+                                            app_store(cx)
+                                                .update(cx, |s, cx| s.delete_environment(id, cx));
+                                            self_del.update(cx, |this, cx| {
+                                                this.selected_id = None;
+                                                cx.notify();
+                                            });
+                                        }),
+                                ),
                         )
                         .child(
                             div()

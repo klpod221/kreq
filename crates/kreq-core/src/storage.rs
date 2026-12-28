@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::models::{AppSettings, Collection, Environment, HistoryEntry, HttpMethod, SavedRequest};
+use crate::vault::{SecretVault, VaultBackend};
 use chrono::Utc;
+use klpod221_vault::MasterKey;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -18,15 +21,22 @@ pub enum StorageError {
     Serde(#[from] serde_json::Error),
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("Vault error: {0}")]
+    Vault(String),
 }
 
 pub type StorageResult<T> = Result<T, StorageError>;
 
 pub struct DatabaseService {
     pool: SqlitePool,
+    vault: Arc<SecretVault>,
 }
 
 impl DatabaseService {
+    pub fn vault(&self) -> &SecretVault {
+        &self.vault
+    }
+
     pub fn default_db_path() -> PathBuf {
         dirs::data_dir()
             .unwrap_or_else(|| PathBuf::from("."))
@@ -50,7 +60,10 @@ impl DatabaseService {
             .max_connections(5)
             .connect_with(opts)
             .await?;
-        let svc = Self { pool };
+        let svc = Self {
+            pool,
+            vault: Arc::new(SecretVault::open_default()),
+        };
         svc.migrate().await?;
         Ok(svc)
     }
@@ -61,7 +74,13 @@ impl DatabaseService {
             .max_connections(1)
             .connect_with(opts)
             .await?;
-        let svc = Self { pool };
+        let svc = Self {
+            pool,
+            vault: Arc::new(SecretVault::from_key(
+                MasterKey::generate(),
+                VaultBackend::Ephemeral,
+            )),
+        };
         svc.migrate().await?;
         Ok(svc)
     }
@@ -281,7 +300,10 @@ impl DatabaseService {
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             let json: String = r.get("variables_json");
-            let variables = serde_json::from_str(&json)?;
+            let variables = self
+                .vault
+                .decrypt_variables(&json)
+                .map_err(StorageError::Vault)?;
             let is_active: i64 = r.get("is_active");
             out.push(Environment {
                 id: r.get("id"),
@@ -296,7 +318,10 @@ impl DatabaseService {
     }
 
     pub async fn upsert_environment(&self, env: &Environment) -> StorageResult<()> {
-        let json = serde_json::to_string(&env.variables)?;
+        let json = self
+            .vault
+            .encrypt_variables(&env.variables)
+            .map_err(StorageError::Vault)?;
         sqlx::query(
             r#"
             INSERT INTO environments (id, name, variables_json, is_active, created_at, updated_at)
@@ -474,6 +499,32 @@ mod tests {
         settings.theme_mode = "light".to_string();
         db.save_settings(&settings).await.unwrap();
         assert_eq!(db.load_settings().await.unwrap().theme_mode, "light");
+
+        // Verify environment variables are encrypted at rest in SQLite
+        let env = Environment {
+            id: Uuid::new_v4().to_string(),
+            name: "Production".to_string(),
+            variables: vec![crate::models::KeyValueRow::new(
+                "OPENAI_API_KEY",
+                "sk-plain-must-not-leak",
+            )],
+            is_active: true,
+            created_at: now,
+            updated_at: now,
+        };
+        db.upsert_environment(&env).await.unwrap();
+        let raw_row = sqlx::query("SELECT variables_json FROM environments WHERE id = ?")
+            .bind(&env.id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        let raw_json: String = raw_row.get("variables_json");
+        assert!(raw_json.starts_with("kreq-vault:v1:"));
+        assert!(!raw_json.contains("sk-plain-must-not-leak"));
+
+        let envs = db.list_environments().await.unwrap();
+        assert_eq!(envs.len(), 1);
+        assert_eq!(envs[0].variables[0].value, "sk-plain-must-not-leak");
 
         db.delete_collection(&col.id).await.unwrap();
         assert!(db.list_collections().await.unwrap().is_empty());

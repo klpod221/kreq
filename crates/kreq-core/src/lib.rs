@@ -11,6 +11,7 @@ pub mod services;
 pub mod state;
 pub mod storage;
 pub mod variables;
+pub mod vault;
 
 pub use extract::{extract_json_path, run_extract_rules};
 pub use http::{
@@ -28,3 +29,4 @@ pub use realtime::{
 pub use state::AppState;
 pub use storage::{DatabaseService, StorageError};
 pub use variables::{apply_query_params, parse_query_params, resolve_template};
+pub use vault::{SecretVault, VaultBackend};
