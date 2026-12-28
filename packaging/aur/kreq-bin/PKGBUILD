@@ -1,7 +1,7 @@
 # Maintainer: klpod221 <klpod221@gmail.com>
 pkgname=kreq-bin
 _pkgname=kreq
-pkgver=0.2.1
+pkgver=1.0.0
 pkgrel=1
 pkgdesc="Pure-Rust GPUI API client with collections, environments, and multi-format importers (prebuilt binary)"
 arch=('x86_64' 'aarch64')
