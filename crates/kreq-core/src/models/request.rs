@@ -127,6 +127,7 @@ pub enum ApiKeyLocation {
 pub enum AuthConfig {
     #[default]
     None,
+    Inherit,
     Bearer {
         token: String,
     },
@@ -279,6 +280,23 @@ impl Default for RequestSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractRule {
+    pub enabled: bool,
+    pub json_path: String,
+    pub target_var: String,
+}
+
+impl ExtractRule {
+    pub fn new(json_path: impl Into<String>, target_var: impl Into<String>) -> Self {
+        Self {
+            enabled: true,
+            json_path: json_path.into(),
+            target_var: target_var.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestData {
     pub method: HttpMethod,
     pub url: String,
@@ -292,6 +310,8 @@ pub struct RequestData {
     pub body: BodyConfig,
     #[serde(default)]
     pub settings: RequestSettings,
+    #[serde(default)]
+    pub extract_rules: Vec<ExtractRule>,
 }
 
 impl Default for RequestData {
@@ -309,6 +329,7 @@ impl Default for RequestData {
             auth: AuthConfig::None,
             body: BodyConfig::None,
             settings: RequestSettings::default(),
+            extract_rules: Vec::new(),
         }
     }
 }

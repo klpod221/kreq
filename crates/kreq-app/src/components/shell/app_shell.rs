@@ -1,8 +1,9 @@
 // Copyright (C) 2026 Bùi Thanh Xuân (klpod221)
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::components::environments::EnvironmentModal;
+use crate::components::environments::{CollectionSettingsModal, EnvironmentModal};
 use crate::components::import_export::{CodeGenModal, ImportModal};
+use crate::components::mcp::McpTesterModal;
 use crate::components::request::{render_request_panel, render_url_bar};
 use crate::components::response::render_response_panel;
 use crate::components::settings::SettingsModal;
@@ -55,6 +56,13 @@ impl AppShell {
                     ActiveModal::CommandPalette => {
                         Some((desired, AnyView::from(cx.new(CommandPaletteModal::new))))
                     }
+                    ActiveModal::McpTester => {
+                        Some((desired, AnyView::from(cx.new(McpTesterModal::new))))
+                    }
+                    ActiveModal::CollectionSettings(cid) => Some((
+                        ActiveModal::CollectionSettings(cid.clone()),
+                        AnyView::from(cx.new(|cx| CollectionSettingsModal::new(cid, cx))),
+                    )),
                     ActiveModal::ConfirmCloseTab(_) => None,
                 };
             }

@@ -128,6 +128,7 @@ pub fn import_insomnia_value(val: &Value) -> Result<ImportedBundle, ImportError>
                         auth,
                         body,
                         settings: Default::default(),
+                        extract_rules: Vec::new(),
                     },
                 ));
             }

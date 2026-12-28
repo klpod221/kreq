@@ -129,7 +129,7 @@ pub async fn send_request_with_options(
 
     // Apply auth headers
     match &req.auth {
-        AuthConfig::None => {}
+        AuthConfig::None | AuthConfig::Inherit => {}
         AuthConfig::Bearer { token } => {
             let t = resolve_template(token.trim(), vars);
             if !t.is_empty() {
@@ -408,6 +408,7 @@ mod tests {
                 content: r#"{"name":"kreq"}"#.to_string(),
             },
             settings: Default::default(),
+            extract_rules: Vec::new(),
         };
 
         let resp = send_request(&req, &vars, CancellationToken::new())
@@ -458,6 +459,7 @@ mod tests {
                 fields: vec![MultipartField::text("note", "hello-mp")],
             },
             settings: Default::default(),
+            extract_rules: Vec::new(),
         };
         let r1 = send_request(&mp_req, &HashMap::new(), CancellationToken::new())
             .await
@@ -475,6 +477,7 @@ mod tests {
                 variables: r#"{"id":7}"#.to_string(),
             },
             settings: Default::default(),
+            extract_rules: Vec::new(),
         };
         let r2 = send_request(&gql_req, &HashMap::new(), CancellationToken::new())
             .await

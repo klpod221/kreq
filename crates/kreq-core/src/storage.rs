@@ -110,6 +110,24 @@ impl DatabaseService {
         )
         .execute(&self.pool)
         .await?;
+
+        // Idempotent column migrations for existing databases.
+        let _ = sqlx::query(
+            "ALTER TABLE collections ADD COLUMN default_auth_json TEXT NOT NULL DEFAULT '{\"type\":\"none\"}'",
+        )
+        .execute(&self.pool)
+        .await;
+        let _ = sqlx::query(
+            "ALTER TABLE collections ADD COLUMN default_headers_json TEXT NOT NULL DEFAULT '[]'",
+        )
+        .execute(&self.pool)
+        .await;
+        let _ = sqlx::query(
+            "ALTER TABLE saved_requests ADD COLUMN folder_path TEXT NOT NULL DEFAULT ''",
+        )
+        .execute(&self.pool)
+        .await;
+
         Ok(())
     }
 
@@ -117,18 +135,24 @@ impl DatabaseService {
 
     pub async fn list_collections(&self) -> StorageResult<Vec<Collection>> {
         let rows = sqlx::query(
-            "SELECT id, name, description, created_at, updated_at FROM collections ORDER BY name ASC",
+            "SELECT id, name, description, default_auth_json, default_headers_json, created_at, updated_at FROM collections ORDER BY name ASC",
         )
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
             .into_iter()
-            .map(|r| Collection {
-                id: r.get("id"),
-                name: r.get("name"),
-                description: r.get("description"),
-                created_at: r.get("created_at"),
-                updated_at: r.get("updated_at"),
+            .map(|r| {
+                let auth_json: String = r.get("default_auth_json");
+                let headers_json: String = r.get("default_headers_json");
+                Collection {
+                    id: r.get("id"),
+                    name: r.get("name"),
+                    description: r.get("description"),
+                    default_auth: serde_json::from_str(&auth_json).unwrap_or_default(),
+                    default_headers: serde_json::from_str(&headers_json).unwrap_or_default(),
+                    created_at: r.get("created_at"),
+                    updated_at: r.get("updated_at"),
+                }
             })
             .collect())
     }
@@ -139,11 +163,13 @@ impl DatabaseService {
             id: Uuid::new_v4().to_string(),
             name: name.trim().to_string(),
             description: description.to_string(),
+            default_auth: crate::models::AuthConfig::None,
+            default_headers: Vec::new(),
             created_at: now,
             updated_at: now,
         };
         sqlx::query(
-            "INSERT INTO collections (id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO collections (id, name, description, default_auth_json, default_headers_json, created_at, updated_at) VALUES (?, ?, ?, '{\"type\":\"none\"}', '[]', ?, ?)",
         )
         .bind(&col.id)
         .bind(&col.name)
@@ -153,6 +179,24 @@ impl DatabaseService {
         .execute(&self.pool)
         .await?;
         Ok(col)
+    }
+
+    pub async fn update_collection(&self, col: &Collection) -> StorageResult<()> {
+        let auth_json = serde_json::to_string(&col.default_auth)?;
+        let headers_json = serde_json::to_string(&col.default_headers)?;
+        let now = Utc::now().timestamp();
+        sqlx::query(
+            "UPDATE collections SET name = ?, description = ?, default_auth_json = ?, default_headers_json = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(&col.name)
+        .bind(&col.description)
+        .bind(auth_json)
+        .bind(headers_json)
+        .bind(now)
+        .bind(&col.id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     pub async fn delete_collection(&self, id: &str) -> StorageResult<()> {
@@ -171,7 +215,7 @@ impl DatabaseService {
 
     pub async fn list_saved_requests(&self) -> StorageResult<Vec<SavedRequest>> {
         let rows = sqlx::query(
-            "SELECT id, collection_id, name, request_json, created_at, updated_at FROM saved_requests ORDER BY updated_at DESC",
+            "SELECT id, collection_id, folder_path, name, request_json, created_at, updated_at FROM saved_requests ORDER BY updated_at DESC",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -182,6 +226,7 @@ impl DatabaseService {
             out.push(SavedRequest {
                 id: r.get("id"),
                 collection_id: r.get("collection_id"),
+                folder_path: r.get("folder_path"),
                 name: r.get("name"),
                 request,
                 created_at: r.get("created_at"),
@@ -195,10 +240,11 @@ impl DatabaseService {
         let json = serde_json::to_string(&req.request)?;
         sqlx::query(
             r#"
-            INSERT INTO saved_requests (id, collection_id, name, request_json, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO saved_requests (id, collection_id, folder_path, name, request_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 collection_id = excluded.collection_id,
+                folder_path = excluded.folder_path,
                 name = excluded.name,
                 request_json = excluded.request_json,
                 updated_at = excluded.updated_at
@@ -206,6 +252,7 @@ impl DatabaseService {
         )
         .bind(&req.id)
         .bind(&req.collection_id)
+        .bind(&req.folder_path)
         .bind(&req.name)
         .bind(json)
         .bind(req.created_at)
@@ -384,13 +431,20 @@ mod tests {
     async fn sqlite_crud_round_trip() {
         let db = DatabaseService::open_in_memory().await.unwrap();
 
-        let col = db.create_collection("Core API", "Main").await.unwrap();
+        let mut col = db.create_collection("Core API", "Main").await.unwrap();
         assert_eq!(db.list_collections().await.unwrap().len(), 1);
+        col.default_auth = crate::models::AuthConfig::Bearer {
+            token: "col-token".into(),
+        };
+        db.update_collection(&col).await.unwrap();
+        let reloaded = db.list_collections().await.unwrap();
+        assert_eq!(reloaded[0].default_auth, col.default_auth);
 
         let now = Utc::now().timestamp();
         let req = SavedRequest {
             id: Uuid::new_v4().to_string(),
             collection_id: col.id.clone(),
+            folder_path: "Auth/OAuth".to_string(),
             name: "Get Users".to_string(),
             request: RequestData {
                 url: "https://httpbin.org/get".to_string(),
@@ -400,7 +454,9 @@ mod tests {
             updated_at: now,
         };
         db.upsert_saved_request(&req).await.unwrap();
-        assert_eq!(db.list_saved_requests().await.unwrap().len(), 1);
+        let saved = db.list_saved_requests().await.unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].folder_path, "Auth/OAuth");
 
         let hist = HistoryEntry {
             id: Uuid::new_v4().to_string(),

@@ -14,11 +14,14 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window,
 };
 use kreq_core::importers::{export_kreq_json, generate_curl};
+use std::collections::BTreeMap;
 
 pub struct SidebarView {
     search_input: Entity<TextInput>,
     new_col_input: Entity<TextInput>,
+    folder_input: Entity<TextInput>,
     adding_collection: bool,
+    editing_folder_req_id: Option<String>,
 }
 
 impl SidebarView {
@@ -57,10 +60,38 @@ impl SidebarView {
                 })
         });
 
+        let self_folder = cx.entity().clone();
+        let folder_input = cx.new(|cx| {
+            TextInput::new("folder/subfolder (empty = root)", cx)
+                .size(ControlSize::Sm)
+                .with_on_event(move |action, _, cx| match action {
+                    TextInputAction::Submit(folder) => {
+                        let req_id = self_folder.read(cx).editing_folder_req_id.clone();
+                        if let Some(id) = req_id {
+                            app_store(cx).update(cx, |s, cx| s.set_request_folder(id, folder, cx));
+                        }
+                        self_folder.update(cx, |this, cx| {
+                            this.editing_folder_req_id = None;
+                            this.folder_input.update(cx, |i, cx| i.set_value("", cx));
+                            cx.notify();
+                        });
+                    }
+                    TextInputAction::Escape => {
+                        self_folder.update(cx, |this, cx| {
+                            this.editing_folder_req_id = None;
+                            cx.notify();
+                        });
+                    }
+                    _ => {}
+                })
+        });
+
         Self {
             search_input,
             new_col_input,
+            folder_input,
             adding_collection: false,
+            editing_folder_req_id: None,
         }
     }
 }
@@ -85,6 +116,9 @@ impl Render for SidebarView {
         let s_hist = store_ent.clone();
         let s_clear = store_ent.clone();
         let self_add = cx.entity().clone();
+        let self_view = cx.entity().clone();
+        let editing_folder_id = self.editing_folder_req_id.clone();
+        let folder_input_ent = self.folder_input.clone();
 
         div()
             .w(px(width))
@@ -287,6 +321,22 @@ impl Render for SidebarView {
                                                     )
                                                     .icon("plus"),
                                                     ContextMenuItem::new(
+                                                        "col-ctx-settings",
+                                                        "Collection Settings...",
+                                                        {
+                                                            let cid = col_m.id.clone();
+                                                            move |_, cx| {
+                                                                app_store(cx).update(cx, |s, cx| {
+                                                                    s.open_modal(
+                                                                        crate::state::ActiveModal::CollectionSettings(cid.clone()),
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                            }
+                                                        },
+                                                    )
+                                                    .icon("settings"),
+                                                    ContextMenuItem::new(
                                                         "col-ctx-export-file",
                                                         "Export to File...",
                                                         {
@@ -429,16 +479,28 @@ impl Render for SidebarView {
                                         ),
                                 )
                                 .when(is_exp, |el| {
-                                    el.child(
-                                        div().pl_4().flex().flex_col().gap_1().children(
-                                            reqs.into_iter().map(|req| {
-                                                let req_open = req.clone();
-                                                let req_ctx = req.clone();
-                                                let req_id_del = req.id.clone();
-                                                let s_del_req = store_ent.clone();
-                                                let m_hex = req.request.method.badge_color_hex(is_light);
-                                                let m_str = req.request.method.as_str().to_string();
+                                    let mut groups: BTreeMap<String, Vec<_>> = BTreeMap::new();
+                                    for req in reqs {
+                                        let key = req.folder_path.trim().trim_matches('/').to_string();
+                                        groups.entry(key).or_default().push(req);
+                                    }
 
+                                    let render_req = |req: kreq_core::SavedRequest| {
+                                        let req_open = req.clone();
+                                        let req_ctx = req.clone();
+                                        let req_id_del = req.id.clone();
+                                        let is_editing_folder =
+                                            editing_folder_id.as_deref() == Some(req.id.as_str());
+                                        let s_del_req = store_ent.clone();
+                                        let self_set_folder = self_view.clone();
+                                        let m_hex = req.request.method.badge_color_hex(is_light);
+                                        let m_str = req.request.method.as_str().to_string();
+
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .child(
                                                 div()
                                                     .id(SharedString::from(format!(
                                                         "saved-req-wrap-{}",
@@ -450,7 +512,10 @@ impl Render for SidebarView {
                                                             let r_open = req_ctx.clone();
                                                             let r_dup = req_ctx.clone();
                                                             let r_curl = req_ctx.clone();
+                                                            let r_folder_id = req_ctx.id.clone();
+                                                            let r_folder_val = req_ctx.folder_path.clone();
                                                             let r_del_id = req_ctx.id.clone();
+                                                            let sf = self_set_folder.clone();
                                                             let items = vec![
                                                                 ContextMenuItem::new(
                                                                     "req-ctx-open",
@@ -468,6 +533,27 @@ impl Render for SidebarView {
                                                                     },
                                                                 )
                                                                 .icon("play"),
+                                                                ContextMenuItem::new(
+                                                                    "req-ctx-folder",
+                                                                    "Set Folder...",
+                                                                    move |_, cx| {
+                                                                        sf.update(cx, |this, cx| {
+                                                                            this.editing_folder_req_id =
+                                                                                Some(r_folder_id.clone());
+                                                                            this.folder_input.update(
+                                                                                cx,
+                                                                                |i, cx| {
+                                                                                    i.set_value(
+                                                                                        r_folder_val.clone(),
+                                                                                        cx,
+                                                                                    )
+                                                                                },
+                                                                            );
+                                                                            cx.notify();
+                                                                        });
+                                                                    },
+                                                                )
+                                                                .icon("folder"),
                                                                 ContextMenuItem::new(
                                                                     "req-ctx-dup",
                                                                     "Duplicate",
@@ -600,7 +686,127 @@ impl Render for SidebarView {
                                                                 },
                                                             );
                                                         }),
-                                                    )
+                                                    ),
+                                            )
+                                            .when(is_editing_folder, |row_el| {
+                                                let self_cancel = self_view.clone();
+                                                let self_save = self_view.clone();
+                                                let save_id = req.id.clone();
+                                                let fi = folder_input_ent.clone();
+                                                row_el.child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .px_1()
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .child(folder_input_ent.clone()),
+                                                        )
+                                                        .child(
+                                                            Button::icon_only(
+                                                                SharedString::from(format!(
+                                                                    "folder-save-{}",
+                                                                    req.id
+                                                                )),
+                                                                "check",
+                                                            )
+                                                            .xs()
+                                                            .on_click(move |_, cx| {
+                                                                let val = fi
+                                                                    .read(cx)
+                                                                    .value()
+                                                                    .to_string();
+                                                                app_store(cx).update(cx, |s, cx| {
+                                                                    s.set_request_folder(
+                                                                        save_id.clone(),
+                                                                        val,
+                                                                        cx,
+                                                                    )
+                                                                });
+                                                                self_save.update(cx, |this, cx| {
+                                                                    this.editing_folder_req_id =
+                                                                        None;
+                                                                    cx.notify();
+                                                                });
+                                                            }),
+                                                        )
+                                                        .child(
+                                                            Button::icon_only(
+                                                                SharedString::from(format!(
+                                                                    "folder-cancel-{}",
+                                                                    req.id
+                                                                )),
+                                                                "x",
+                                                            )
+                                                            .xs()
+                                                            .on_click(move |_, cx| {
+                                                                self_cancel.update(
+                                                                    cx,
+                                                                    |this, cx| {
+                                                                        this.editing_folder_req_id =
+                                                                            None;
+                                                                        cx.notify();
+                                                                    },
+                                                                );
+                                                            }),
+                                                        ),
+                                                )
+                                            })
+                                    };
+
+                                    el.child(
+                                        div().pl_4().flex().flex_col().gap_1().children(
+                                            groups.into_iter().map(|(folder, folder_reqs)| {
+                                                if folder.is_empty() {
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_1()
+                                                        .children(folder_reqs.into_iter().map(render_req))
+                                                } else {
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_0p5()
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap_1()
+                                                                .px_1p5()
+                                                                .py_0p5()
+                                                                .child(icon(
+                                                                    "folder",
+                                                                    11.0,
+                                                                    c.text_muted,
+                                                                ))
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(10.5))
+                                                                        .font_weight(
+                                                                            FontWeight::MEDIUM,
+                                                                        )
+                                                                        .text_color(c.text_muted)
+                                                                        .truncate()
+                                                                        .child(folder),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .pl_3()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap_1()
+                                                                .children(
+                                                                    folder_reqs
+                                                                        .into_iter()
+                                                                        .map(render_req),
+                                                                ),
+                                                        )
+                                                }
                                             }),
                                         ),
                                     )

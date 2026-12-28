@@ -29,6 +29,8 @@ pub enum ActiveModal {
     CodeGen,
     Settings,
     CommandPalette,
+    McpTester,
+    CollectionSettings(String),
     ConfirmCloseTab(String),
 }
 
@@ -325,6 +327,7 @@ impl AppStore {
                     let sr = SavedRequest {
                         id: Uuid::new_v4().to_string(),
                         collection_id: col.id.clone(),
+                        folder_path: String::new(),
                         name,
                         request,
                         created_at: now,
@@ -389,6 +392,7 @@ impl AppStore {
         let copy = SavedRequest {
             id: Uuid::new_v4().to_string(),
             collection_id: src.collection_id,
+            folder_path: src.folder_path,
             name: format!("{} (Copy)", src.name),
             request: src.request,
             created_at: now,
@@ -424,8 +428,12 @@ impl AppStore {
         let sr = SavedRequest {
             id: Uuid::new_v4().to_string(),
             collection_id: collection_id.clone(),
+            folder_path: String::new(),
             name,
-            request: RequestData::default(),
+            request: RequestData {
+                auth: kreq_core::models::AuthConfig::Inherit,
+                ..Default::default()
+            },
             created_at: now,
             updated_at: now,
         };
@@ -502,7 +510,16 @@ impl AppStore {
         cx: &mut Context<Self>,
     ) {
         let db = self.state.db.clone();
-        let existing_col = self.collections.first().map(|c| c.id.clone());
+        let existing_col = saved_id
+            .as_deref()
+            .and_then(|id| self.saved_requests.iter().find(|r| r.id == id))
+            .map(|r| r.collection_id.clone())
+            .or_else(|| self.collections.first().map(|c| c.id.clone()));
+        let existing_folder = saved_id
+            .as_deref()
+            .and_then(|id| self.saved_requests.iter().find(|r| r.id == id))
+            .map(|r| r.folder_path.clone())
+            .unwrap_or_default();
         let existing_created = saved_id
             .as_deref()
             .and_then(|id| self.saved_requests.iter().find(|r| r.id == id))
@@ -521,6 +538,7 @@ impl AppStore {
                 let req = SavedRequest {
                     id: saved_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
                     collection_id: col_id,
+                    folder_path: existing_folder,
                     name,
                     request,
                     created_at: existing_created.unwrap_or(now),
@@ -588,6 +606,94 @@ impl AppStore {
             let _ = db.clear_history().await;
         });
         self.push_toast(ToastKind::Info, "History cleared", cx);
+    }
+
+    pub fn update_collection(&mut self, col: Collection, cx: &mut Context<Self>) {
+        let db = self.state.db.clone();
+        let col_clone = col.clone();
+        self.rt.spawn_to_gpui(
+            cx,
+            async move {
+                db.update_collection(&col_clone).await?;
+                Ok::<Collection, kreq_core::StorageError>(col_clone)
+            },
+            |this, res, cx| match res {
+                Ok(updated) => {
+                    if let Some(slot) = this.collections.iter_mut().find(|c| c.id == updated.id) {
+                        *slot = updated;
+                    }
+                    this.push_toast(ToastKind::Success, "Collection updated", cx);
+                }
+                Err(e) => {
+                    this.push_toast(ToastKind::Error, format!("Update failed: {e}"), cx);
+                }
+            },
+        );
+    }
+
+    pub fn set_request_folder(&mut self, req_id: String, folder: String, cx: &mut Context<Self>) {
+        let Some(mut req) = self.saved_requests.iter().find(|r| r.id == req_id).cloned() else {
+            return;
+        };
+        req.folder_path = folder.trim().trim_matches('/').to_string();
+        req.updated_at = Utc::now().timestamp();
+        let db = self.state.db.clone();
+        let req_clone = req.clone();
+        self.rt.spawn_to_gpui(
+            cx,
+            async move {
+                db.upsert_saved_request(&req_clone).await?;
+                Ok::<SavedRequest, kreq_core::StorageError>(req_clone)
+            },
+            |this, res, cx| match res {
+                Ok(updated) => {
+                    if let Some(slot) = this.saved_requests.iter_mut().find(|r| r.id == updated.id) {
+                        *slot = updated;
+                    }
+                    this.push_toast(ToastKind::Success, "Folder updated", cx);
+                }
+                Err(e) => {
+                    this.push_toast(ToastKind::Error, format!("Failed: {e}"), cx);
+                }
+            },
+        );
+    }
+
+    pub fn apply_extracted_vars(&mut self, extracted: Vec<(String, String)>, cx: &mut Context<Self>) {
+        if extracted.is_empty() {
+            return;
+        }
+        let Some(env_id) = self.active_env_id.clone() else {
+            self.push_toast(
+                ToastKind::Warning,
+                "Select an active Environment to store extracted variables",
+                cx,
+            );
+            return;
+        };
+        let Some(env) = self.environments.iter_mut().find(|e| e.id == env_id) else {
+            return;
+        };
+        let mut names = Vec::new();
+        for (k, v) in extracted {
+            names.push(k.clone());
+            if let Some(row) = env.variables.iter_mut().find(|r| r.key == k) {
+                row.value = v;
+                row.enabled = true;
+            } else {
+                env.variables.push(kreq_core::models::KeyValueRow::new(k, v));
+            }
+        }
+        let env_clone = env.clone();
+        let db = self.state.db.clone();
+        self.rt.spawn(async move {
+            let _ = db.upsert_environment(&env_clone).await;
+        });
+        self.push_toast(
+            ToastKind::Success,
+            format!("Extracted {} var(s): {}", names.len(), names.join(", ")),
+            cx,
+        );
     }
 
     pub fn clear_cookie_jar(&mut self, cx: &mut Context<Self>) {

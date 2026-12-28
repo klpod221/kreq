@@ -55,6 +55,7 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
     let store_env = store_entity.clone();
     let store_env_modal = store_entity.clone();
     let store_import = store_entity.clone();
+    let store_mcp = store_entity.clone();
     let store_cmd = store_entity.clone();
     let store_settings = store_entity.clone();
     let store_layout = store_entity.clone();
@@ -255,6 +256,15 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
                         .on_click(move |_, cx| {
                             store_import
                                 .update(cx, |s, cx| s.open_modal(ActiveModal::Import, cx));
+                        }),
+                )
+                .child(
+                    Button::icon_only("topbar-mcp-btn", "plug")
+                        .xs()
+                        .active(active_modal == ActiveModal::McpTester)
+                        .on_click(move |_, cx| {
+                            store_mcp
+                                .update(cx, |s, cx| s.open_modal(ActiveModal::McpTester, cx));
                         }),
                 )
                 .child(

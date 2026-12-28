@@ -105,6 +105,7 @@ fn walk_items(items: &[Value], prefix: &str, out: &mut Vec<(String, RequestData)
                 auth,
                 body,
                 settings: Default::default(),
+                extract_rules: Vec::new(),
             },
         ));
     }

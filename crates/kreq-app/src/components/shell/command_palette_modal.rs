@@ -68,6 +68,12 @@ impl Render for CommandPaletteModal {
                 ActiveModalAction::OpenModal(ActiveModal::CodeGen),
             ),
             (
+                "Open MCP Server Tester",
+                "",
+                "plug",
+                ActiveModalAction::OpenModal(ActiveModal::McpTester),
+            ),
+            (
                 "Manage Environments",
                 "",
                 "layers",

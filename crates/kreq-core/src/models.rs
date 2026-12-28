@@ -8,12 +8,12 @@ pub mod request;
 pub mod response;
 pub mod settings;
 
-pub use collection::{Collection, SavedRequest};
+pub use collection::{resolve_effective_request, Collection, SavedRequest};
 pub use environment::Environment;
 pub use history::HistoryEntry;
 pub use request::{
-    ApiKeyLocation, AuthConfig, BodyConfig, BodyKind, HttpMethod, KeyValueRow, MultipartField,
-    RequestData, RequestSettings,
+    ApiKeyLocation, AuthConfig, BodyConfig, BodyKind, ExtractRule, HttpMethod, KeyValueRow,
+    MultipartField, RequestData, RequestSettings,
 };
 pub use response::{parse_set_cookie_header, HttpResponse, ResponseCookie};
 pub use settings::{AppSettings, DEFAULT_ACCENT_HEX_DARK, DEFAULT_ACCENT_HEX_LIGHT};

@@ -42,6 +42,7 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
         .count();
     let auth_kind = match &tab.request.auth {
         AuthConfig::None => "none",
+        AuthConfig::Inherit => "inherit",
         AuthConfig::Bearer { .. } => "bearer",
         AuthConfig::Basic { .. } => "basic",
         AuthConfig::ApiKey {
@@ -70,11 +71,15 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
     let basic_pass_input = ws.basic_pass_input.clone();
     let api_key_name_input = ws.api_key_name_input.clone();
     let api_key_value_input = ws.api_key_value_input.clone();
+    let extract_path_input = ws.extract_path_input.clone();
+    let extract_var_input = ws.extract_var_input.clone();
+    let extract_count = tab.request.extract_rules.iter().filter(|r| r.enabled).count();
 
     let ws_p = ws_ent.clone();
     let ws_h = ws_ent.clone();
     let ws_a = ws_ent.clone();
     let ws_b = ws_ent.clone();
+    let ws_e = ws_ent.clone();
     let ws_s = ws_ent.clone();
 
     let mut params_tab = TabItem::new("req-sub-params", "Params")
@@ -107,6 +112,15 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
             ws_b.update(cx, |w, cx| w.set_req_subtab(RequestSubTab::Body, cx));
         });
 
+    let mut extract_tab = TabItem::new("req-sub-extract", "Extract")
+        .active(active_sub == RequestSubTab::Extract)
+        .on_click(move |_, cx| {
+            ws_e.update(cx, |w, cx| w.set_req_subtab(RequestSubTab::Extract, cx));
+        });
+    if extract_count > 0 {
+        extract_tab = extract_tab.badge(extract_count.to_string());
+    }
+
     let settings_tab = TabItem::new("req-sub-settings", "Settings")
         .active(active_sub == RequestSubTab::Settings)
         .on_click(move |_, cx| {
@@ -131,6 +145,7 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
         RequestSubTab::Auth => {
             let ws_auth = ws_ent.clone();
             let auth_options = vec![
+                SelectOption::new("inherit", "Inherit from Collection"),
                 SelectOption::new("none", "No Auth"),
                 SelectOption::new("bearer", "Bearer Token"),
                 SelectOption::new("basic", "Basic Auth"),
@@ -170,6 +185,12 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
                 "api_key_header" | "api_key_query" => panel
                     .child(form_field("Key Name", api_key_name_input))
                     .child(form_field("Value", api_key_value_input)),
+                "inherit" => panel.child(empty_state(
+                    "layers",
+                    "Inheriting from Collection",
+                    "Uses the parent collection's Default Auth when sending this request.",
+                    None,
+                )),
                 _ => panel.child(empty_state(
                     "lock",
                     "No authentication",
@@ -485,6 +506,106 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
                 .child(toolbar)
                 .child(inner)
         }
+        RequestSubTab::Extract => {
+            let ws_add = ws_ent.clone();
+            let rules = tab.request.extract_rules.clone();
+            let mut panel = div()
+                .id("req-extract-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(form_field("JSONPath (e.g. $.data.token)", extract_path_input)),
+                        )
+                        .child(
+                            div()
+                                .w(px(170.0))
+                                .child(form_field("Target Env Var", extract_var_input)),
+                        )
+                        .child(
+                            Button::new("ext-add-btn", "Add Rule")
+                                .primary()
+                                .sm()
+                                .icon("plus")
+                                .on_click(move |_, cx| {
+                                    ws_add.update(cx, |w, cx| w.add_extract_rule(cx));
+                                }),
+                        ),
+                );
+            if rules.is_empty() {
+                panel = panel.child(empty_state(
+                    "zap",
+                    "No variable extraction rules",
+                    "Automatically extract values from JSON responses into your active Environment (response chaining).",
+                    None,
+                ));
+            } else {
+                let ws_r = ws_ent.clone();
+                panel = panel.children(rules.into_iter().enumerate().map(|(idx, r)| {
+                    let ws_t = ws_r.clone();
+                    let ws_rm = ws_r.clone();
+                    div()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(c.border_subtle)
+                        .bg(c.bg_secondary)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(checkbox(
+                            SharedString::from(format!("ext-chk-{idx}")),
+                            "",
+                            r.enabled,
+                            move |_, cx| {
+                                ws_t.update(cx, |w, cx| w.toggle_extract_rule(idx, cx));
+                            },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(c.text_secondary)
+                                .child(r.json_path),
+                        )
+                        .child(div().text_xs().text_color(c.text_dim).child("→"))
+                        .child(
+                            div()
+                                .w(px(140.0))
+                                .truncate()
+                                .text_xs()
+                                .text_color(c.accent)
+                                .child(format!("{{{{{}}}}}", r.target_var)),
+                        )
+                        .child(
+                            Button::icon_only(
+                                SharedString::from(format!("ext-rm-{idx}")),
+                                "trash-2",
+                            )
+                            .xs()
+                            .danger()
+                            .on_click(move |_, cx| {
+                                ws_rm.update(cx, |w, cx| w.remove_extract_rule(idx, cx));
+                            }),
+                        )
+                }));
+            }
+            panel
+        }
         RequestSubTab::Settings => {
             let ws_redir = ws_ent.clone();
             let ws_ssl = ws_ent.clone();
@@ -575,6 +696,7 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
                         .item(headers_tab)
                         .item(auth_tab)
                         .item(body_tab)
+                        .item(extract_tab)
                         .item(settings_tab),
                 ),
         )

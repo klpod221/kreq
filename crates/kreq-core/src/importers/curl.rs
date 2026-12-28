@@ -162,6 +162,7 @@ pub fn parse_curl(input: &str) -> Result<RequestData, ImportError> {
         auth,
         body,
         settings: Default::default(),
+        extract_rules: Vec::new(),
     })
 }
 
@@ -183,7 +184,7 @@ pub fn generate_curl(req: &RequestData, vars: &HashMap<String, String>) -> Strin
     }
 
     match &req.auth {
-        AuthConfig::None => {}
+        AuthConfig::None | AuthConfig::Inherit => {}
         AuthConfig::Bearer { token } => {
             let t = resolve_template(token.trim(), vars);
             if !t.is_empty() {

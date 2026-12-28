@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::state::{app_store, ActiveModal};
-use crate::ui::{CodeEditor, KeyValueEntry, KeyValueTable, TextInput, TextInputAction, ToastKind};
+use crate::ui::{CodeEditor, ControlSize, KeyValueEntry, KeyValueTable, TextInput, TextInputAction, ToastKind};
 use chrono::Utc;
 use gpui::{App, AppContext, Context, Entity, Global};
+use kreq_core::extract::run_extract_rules;
 use kreq_core::http::send_request_with_options;
 use kreq_core::models::{
-    AuthConfig, BodyConfig, BodyKind, HistoryEntry, HttpMethod, HttpResponse, KeyValueRow,
-    MultipartField, RequestData, SavedRequest,
+    resolve_effective_request, AuthConfig, BodyConfig, BodyKind, ExtractRule, HistoryEntry,
+    HttpMethod, HttpResponse, KeyValueRow, MultipartField, RequestData, SavedRequest,
 };
 use kreq_core::variables::{apply_query_params, parse_query_params};
 use std::sync::Arc;
@@ -21,6 +22,7 @@ pub enum RequestSubTab {
     Headers,
     Auth,
     Body,
+    Extract,
     Settings,
 }
 
@@ -115,6 +117,8 @@ pub struct WorkspaceStore {
     pub binary_path_input: Entity<TextInput>,
     pub req_timeout_input: Entity<TextInput>,
     pub req_proxy_input: Entity<TextInput>,
+    pub extract_path_input: Entity<TextInput>,
+    pub extract_var_input: Entity<TextInput>,
     pub resp_search_input: Entity<TextInput>,
     pub resp_search_open: bool,
     syncing: bool,
@@ -278,6 +282,9 @@ impl WorkspaceStore {
             )
         });
 
+        let extract_path_input = cx.new(|cx| TextInput::new("$.data.token", cx).size(ControlSize::Sm));
+        let extract_var_input = cx.new(|cx| TextInput::new("token", cx).size(ControlSize::Sm));
+
         let ws_rs = cx.entity().clone();
         let resp_search_input = cx.new(|cx| {
             TextInput::new("Search response...", cx).with_on_event(move |action, _, cx| {
@@ -311,6 +318,8 @@ impl WorkspaceStore {
             binary_path_input,
             req_timeout_input,
             req_proxy_input,
+            extract_path_input,
+            extract_var_input,
             resp_search_input,
             resp_search_open: false,
             syncing: false,
@@ -375,7 +384,7 @@ impl WorkspaceStore {
                 }
             }
             match &mut tab.request.auth {
-                AuthConfig::None => {}
+                AuthConfig::Inherit | AuthConfig::None => {}
                 AuthConfig::Bearer { token } => *token = bearer,
                 AuthConfig::Basic { username, password } => {
                     *username = basic_u;
@@ -461,7 +470,7 @@ impl WorkspaceStore {
         self.req_proxy_input.update(cx, |i, cx| i.set_value(px_str, cx));
 
         match &req.auth {
-            AuthConfig::None => {}
+            AuthConfig::Inherit | AuthConfig::None => {}
             AuthConfig::Bearer { token } => {
                 let t = token.clone();
                 self.bearer_input.update(cx, |i, cx| i.set_value(t, cx));
@@ -778,6 +787,43 @@ impl WorkspaceStore {
         cx.notify();
     }
 
+    pub fn add_extract_rule(&mut self, cx: &mut Context<Self>) {
+        let json_path = self.extract_path_input.read(cx).value().trim().to_string();
+        let target_var = self.extract_var_input.read(cx).value().trim().to_string();
+        if json_path.is_empty() || target_var.is_empty() {
+            return;
+        }
+        if let Some(tab) = self.active_tab_mut() {
+            tab.request
+                .extract_rules
+                .push(ExtractRule::new(json_path, target_var));
+            tab.dirty = true;
+        }
+        self.extract_path_input.update(cx, |i, cx| i.set_value("", cx));
+        self.extract_var_input.update(cx, |i, cx| i.set_value("", cx));
+        cx.notify();
+    }
+
+    pub fn toggle_extract_rule(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            if let Some(r) = tab.request.extract_rules.get_mut(idx) {
+                r.enabled = !r.enabled;
+                tab.dirty = true;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn remove_extract_rule(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            if idx < tab.request.extract_rules.len() {
+                tab.request.extract_rules.remove(idx);
+                tab.dirty = true;
+            }
+        }
+        cx.notify();
+    }
+
     pub fn format_json_body(&mut self, cx: &mut Context<Self>) {
         let raw = self.body_editor.read(cx).content();
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
@@ -811,6 +857,7 @@ impl WorkspaceStore {
 
         if let Some(tab) = self.active_tab_mut() {
             tab.request.auth = match kind {
+                "inherit" => AuthConfig::Inherit,
                 "bearer" => AuthConfig::Bearer { token: bearer },
                 "basic" => AuthConfig::Basic {
                     username: u,
@@ -1001,7 +1048,7 @@ impl WorkspaceStore {
         };
         let tab_id = self.active_tab_id.clone();
         let cancel = CancellationToken::new();
-        let req = {
+        let req_raw = {
             let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
                 return;
             };
@@ -1013,9 +1060,22 @@ impl WorkspaceStore {
             tab.cancel_token = Some(cancel.clone());
             tab.request.clone()
         };
+        let req = {
+            let s = store.read(cx);
+            let saved_id = self
+                .tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .and_then(|t| t.saved_request_id.as_deref());
+            let parent_col = saved_id
+                .and_then(|sid| s.saved_requests.iter().find(|r| r.id == sid))
+                .and_then(|sr| s.collections.iter().find(|c| c.id == sr.collection_id));
+            resolve_effective_request(&req_raw, parent_col)
+        };
+        let extract_rules = req_raw.extract_rules.clone();
         cx.notify();
 
-        let req_for_hist = req.clone();
+        let req_for_hist = req_raw.clone();
         rt.spawn_to_gpui(
             cx,
             async move {
@@ -1068,6 +1128,12 @@ impl WorkspaceStore {
 
                 if let Some(entry) = record {
                     app_store(cx).update(cx, |s, cx| s.record_history(entry, cx));
+                }
+                if let Some(resp) = &sync_resp {
+                    let extracted = run_extract_rules(&resp.body_bytes, &extract_rules);
+                    if !extracted.is_empty() {
+                        app_store(cx).update(cx, |s, cx| s.apply_extracted_vars(extracted, cx));
+                    }
                 }
                 cx.notify();
             },

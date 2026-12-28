@@ -1,15 +1,22 @@
 // Copyright (C) 2026 Bùi Thanh Xuân (klpod221)
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+pub mod extract;
 pub mod http;
 pub mod importers;
+pub mod mcp;
 pub mod models;
 pub mod services;
 pub mod state;
 pub mod storage;
 pub mod variables;
 
+pub use extract::{extract_json_path, run_extract_rules};
 pub use http::{new_cookie_jar, send_request, send_request_with_options, CookieJar, HttpError};
+pub use mcp::{
+    mcp_call_tool, mcp_discover, McpDiscovery, McpPrompt, McpResource, McpServerInfo, McpTool,
+    McpTransport,
+};
 pub use models::*;
 pub use state::AppState;
 pub use storage::{DatabaseService, StorageError};
