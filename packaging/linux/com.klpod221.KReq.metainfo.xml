@@ -5,6 +5,9 @@
   <summary>Pure-Rust GPUI API Client</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
+  <developer id="com.klpod221">
+    <name>Bùi Thanh Xuân (klpod221)</name>
+  </developer>
   <description>
     <p>
       KReq is a fast, lightweight API client built in pure Rust with GPUI and the
@@ -12,7 +15,17 @@
     </p>
   </description>
   <launchable type="desktop-id">com.klpod221.KReq.desktop</launchable>
-  <developer id="com.klpod221">
-    <name>klpod221</name>
-  </developer>
+  <url type="homepage">https://github.com/klpod221/kreq</url>
+  <url type="bugtracker">https://github.com/klpod221/kreq/issues</url>
+  <content_rating type="oars-1.1" />
+  <categories>
+    <category>Development</category>
+    <category>Network</category>
+  </categories>
+  <provides>
+    <binary>kreq</binary>
+  </provides>
+  <releases>
+    <release version="@VERSION@" date="@DATE@" />
+  </releases>
 </component>
