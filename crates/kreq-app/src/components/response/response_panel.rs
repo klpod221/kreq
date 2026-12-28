@@ -286,6 +286,9 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .p_2()
                     .child(response_editor)
                     .into_any_element()
             } else {

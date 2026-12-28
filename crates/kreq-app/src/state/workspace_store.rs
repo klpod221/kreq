@@ -99,6 +99,7 @@ pub struct RequestTabState {
     pub id: String,
     pub saved_request_id: Option<String>,
     pub name: String,
+    pub custom_name: bool,
     pub dirty: bool,
     pub request: RequestData,
     pub loading: bool,
@@ -135,10 +136,12 @@ impl RequestTabState {
             RequestProtocol::Mcp => RequestSubTab::Body,
             RequestProtocol::Http => RequestSubTab::Params,
         };
+        let custom_name = saved_request_id.is_some();
         Self {
             id,
             saved_request_id,
             name,
+            custom_name,
             dirty,
             request,
             loading: false,
@@ -166,6 +169,7 @@ pub struct WorkspaceStore {
     pub tabs: Vec<RequestTabState>,
     pub active_tab_id: String,
     // Persistent editor entities bound to the currently active tab
+    pub request_name_input: Entity<TextInput>,
     pub url_input: Entity<TextInput>,
     pub params_table: Entity<KeyValueTable>,
     pub headers_table: Entity<KeyValueTable>,
@@ -386,11 +390,38 @@ impl WorkspaceStore {
                     }
                 })
         });
+        let ws_name = cx.entity().clone();
+        let request_name_input = cx.new(|cx| {
+            let mut i = TextInput::new("Request name...", cx).size(ControlSize::Xs);
+            i.set_value("Untitled Request", cx);
+            i.with_on_event(move |action, _, cx| match action {
+                TextInputAction::Changed => {
+                    ws_name.update(cx, |this, cx| {
+                        if this.syncing {
+                            return;
+                        }
+                        let val = this.request_name_input.read(cx).value().to_string();
+                        if let Some(tab) = this.active_tab_mut() {
+                            tab.name = val.clone();
+                            tab.custom_name = !val.trim().is_empty();
+                            tab.dirty = true;
+                        }
+                        cx.notify();
+                    });
+                }
+                TextInputAction::Submit(_) => {
+                    ws_name.update(cx, |this, cx| this.save_active_request(cx));
+                }
+                _ => {}
+            })
+        });
+
         let mcp_tool_args_editor = cx.new(|cx| CodeEditor::new("{}", "args.json", cx));
 
         Self {
             tabs: vec![initial_tab],
             active_tab_id: tab_id,
+            request_name_input,
             url_input,
             params_table,
             headers_table,
@@ -429,6 +460,7 @@ impl WorkspaceStore {
 
     /// Flushes the persistent editor entities back into the active tab's `RequestData`.
     pub fn flush_active_editors(&mut self, cx: &App) {
+        let req_name = self.request_name_input.read(cx).value().to_string();
         let url = self.url_input.read(cx).value().to_string();
         let params = from_kv_entries(self.params_table.read(cx).entries(cx));
         let headers = from_kv_entries(self.headers_table.read(cx).entries(cx));
@@ -447,6 +479,9 @@ impl WorkspaceStore {
         let mcp_args = self.mcp_args_input.read(cx).value().to_string();
 
         if let Some(tab) = self.active_tab_mut() {
+            if !req_name.trim().is_empty() {
+                tab.name = req_name;
+            }
             tab.request.url = url;
             tab.request.params = params;
             tab.request.headers = headers;
@@ -499,10 +534,13 @@ impl WorkspaceStore {
             self.syncing = false;
             return;
         };
+        let tab_name = tab.name.clone();
         let req = tab.request.clone();
         let resp = tab.response.clone();
         let pretty = tab.pretty_response;
 
+        self.request_name_input
+            .update(cx, |i, cx| i.set_value(tab_name, cx));
         self.url_input.update(cx, |i, cx| i.set_value(req.url.clone(), cx));
         self.params_table
             .update(cx, |t, cx| t.set_entries(to_kv_entries(&req.params), cx));
@@ -635,7 +673,7 @@ impl WorkspaceStore {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.request = parsed_req;
                     tab.dirty = true;
-                    if tab.saved_request_id.is_none() {
+                    if tab.saved_request_id.is_none() && !tab.custom_name {
                         tab.name = derive_tab_name(&tab.request.url, "Untitled Request");
                     }
                 }
@@ -651,13 +689,20 @@ impl WorkspaceStore {
         let parsed = parse_query_params(&url);
         self.params_table
             .update(cx, |t, cx| t.set_entries(to_kv_entries(&parsed), cx));
+        let mut derived_name = None;
         if let Some(tab) = self.active_tab_mut() {
             tab.request.url = url.clone();
             tab.request.params = parsed;
             tab.dirty = true;
-            if tab.saved_request_id.is_none() {
-                tab.name = derive_tab_name(&url, "Untitled Request");
+            if tab.saved_request_id.is_none() && !tab.custom_name {
+                let name = derive_tab_name(&url, "Untitled Request");
+                tab.name = name.clone();
+                derived_name = Some(name);
             }
+        }
+        if let Some(name) = derived_name {
+            self.request_name_input
+                .update(cx, |i, cx| i.set_value(name, cx));
         }
         self.syncing = false;
         cx.notify();

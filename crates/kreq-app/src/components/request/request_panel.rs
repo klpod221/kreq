@@ -944,10 +944,8 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
                                 div()
                                     .flex_1()
                                     .min_h_0()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(c.border_subtle)
-                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
                                     .child(mcp_tool_args_editor),
                             );
 

@@ -3,35 +3,135 @@
 
 use crate::state::{app_store, workspace_store, ActiveModal};
 use crate::theme::Theme;
-use crate::ui::{select_field_sized, Button, ControlSize, SelectOption};
-use gpui::{div, px, App, IntoElement, ParentElement, Styled};
+use crate::ui::{icon, select_field_sized, Badge, Button, ControlSize, SelectOption};
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    div, px, App, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled,
+};
 use kreq_core::models::{HttpMethod, RequestProtocol};
 
 pub fn render_url_bar(cx: &App) -> impl IntoElement {
     let c = Theme::active(cx).colors;
     let ws_ent = workspace_store(cx);
     let ws = ws_ent.read(cx);
-    let (protocol, method, loading, ws_connected, mcp_stdio, url_input, mcp_args_input) =
-        match ws.active_tab() {
-            Some(tab) => (
-                tab.request.protocol,
-                tab.request.method,
-                tab.loading,
-                tab.ws_connected,
-                tab.request.mcp_stdio,
-                ws.url_input.clone(),
-                ws.mcp_args_input.clone(),
-            ),
-            None => (
-                RequestProtocol::Http,
-                HttpMethod::Get,
-                false,
-                false,
-                false,
-                ws.url_input.clone(),
-                ws.mcp_args_input.clone(),
-            ),
-        };
+    let (
+        protocol,
+        method,
+        loading,
+        ws_connected,
+        mcp_stdio,
+        dirty,
+        saved_req_id,
+        url_input,
+        mcp_args_input,
+        request_name_input,
+    ) = match ws.active_tab() {
+        Some(tab) => (
+            tab.request.protocol,
+            tab.request.method,
+            tab.loading,
+            tab.ws_connected,
+            tab.request.mcp_stdio,
+            tab.dirty,
+            tab.saved_request_id.clone(),
+            ws.url_input.clone(),
+            ws.mcp_args_input.clone(),
+            ws.request_name_input.clone(),
+        ),
+        None => (
+            RequestProtocol::Http,
+            HttpMethod::Get,
+            false,
+            false,
+            false,
+            false,
+            None,
+            ws.url_input.clone(),
+            ws.mcp_args_input.clone(),
+            ws.request_name_input.clone(),
+        ),
+    };
+
+    let (collection_info, folder_path) = {
+        let store = app_store(cx).read(cx);
+        let saved = saved_req_id
+            .as_deref()
+            .and_then(|sid| store.saved_requests.iter().find(|r| r.id == sid));
+        let col = saved.and_then(|sr| {
+            store
+                .collections
+                .iter()
+                .find(|col| col.id == sr.collection_id)
+                .map(|col| (col.id.clone(), col.name.clone()))
+        });
+        let folder = saved
+            .map(|sr| sr.folder_path.trim().trim_matches('/').to_string())
+            .filter(|f| !f.is_empty());
+        (col, folder)
+    };
+
+    let breadcrumb_row = div()
+        .w_full()
+        .px_3()
+        .py_1()
+        .border_b_1()
+        .border_color(c.border_subtle)
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .child(match collection_info {
+            Some((col_id, col_name)) => div()
+                .id("url-bar-breadcrumb-col")
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|s| s.bg(c.surface_hover))
+                .on_click(move |_, _, cx| {
+                    let cid = col_id.clone();
+                    app_store(cx).update(cx, |s, cx| {
+                        s.open_modal(ActiveModal::CollectionSettings(cid), cx);
+                    });
+                })
+                .child(icon("folder", 12.0, c.accent))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c.text_secondary)
+                        .child(col_name),
+                )
+                .into_any_element(),
+            None => div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_1()
+                .child(icon("folder", 12.0, c.text_dim))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c.text_dim)
+                        .child("Unsaved"),
+                )
+                .into_any_element(),
+        })
+        .when_some(folder_path, |el, folder| {
+            el.child(div().text_xs().text_color(c.text_dim).child("/"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c.text_muted)
+                        .child(folder),
+                )
+        })
+        .child(div().text_xs().text_color(c.text_dim).child("/"))
+        .child(div().w(px(280.0)).min_w(px(140.0)).child(request_name_input))
+        .when(dirty, |el| el.child(Badge::new("Modified").xs()));
 
     let proto_options = vec![
         SelectOption::new("http", "HTTP"),
@@ -220,5 +320,12 @@ pub fn render_url_bar(cx: &App) -> impl IntoElement {
         }
     }
 
-    bar
+    div()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .bg(c.bg_primary)
+        .child(breadcrumb_row)
+        .child(bar)
 }
