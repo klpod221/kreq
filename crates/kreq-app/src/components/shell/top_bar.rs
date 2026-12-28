@@ -9,6 +9,7 @@ use gpui::{
     div, img, px, rgb, App, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled,
 };
+use kreq_core::models::RequestProtocol;
 
 pub fn render_top_bar(cx: &App) -> impl IntoElement {
     let theme = Theme::active(cx);
@@ -42,9 +43,9 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
             let is_active = t.id == active_tab_id;
             (
                 t.id.clone(),
-                t.request.method.as_str().to_string(),
+                t.request.badge_label().to_string(),
                 t.name.clone(),
-                t.request.method.badge_color_hex(is_light),
+                t.request.badge_color_hex(is_light),
                 is_active,
                 t.dirty,
             )
@@ -55,12 +56,12 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
     let store_env = store_entity.clone();
     let store_env_modal = store_entity.clone();
     let store_import = store_entity.clone();
-    let store_mcp = store_entity.clone();
-    let store_rt = store_entity.clone();
     let store_cmd = store_entity.clone();
     let store_settings = store_entity.clone();
     let store_layout = store_entity.clone();
     let ws_new = ws_entity.clone();
+    let ws_new_ws = ws_entity.clone();
+    let ws_new_mcp = ws_entity.clone();
 
     div()
         .h(px(36.0))
@@ -204,6 +205,24 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
                         .on_click(move |_, cx| {
                             ws_new.update(cx, |w, cx| w.new_tab(cx));
                         }),
+                )
+                .child(
+                    Button::new("topbar-new-ws-tab", "+WS")
+                        .xs()
+                        .on_click(move |_, cx| {
+                            ws_new_ws.update(cx, |w, cx| {
+                                w.new_tab_with_protocol(RequestProtocol::WebSocket, cx)
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("topbar-new-mcp-tab", "+MCP")
+                        .xs()
+                        .on_click(move |_, cx| {
+                            ws_new_mcp.update(cx, |w, cx| {
+                                w.new_tab_with_protocol(RequestProtocol::Mcp, cx)
+                            });
+                        }),
                 ),
         )
         // Right: env selector + actions + layout toggle + settings
@@ -257,24 +276,6 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
                         .on_click(move |_, cx| {
                             store_import
                                 .update(cx, |s, cx| s.open_modal(ActiveModal::Import, cx));
-                        }),
-                )
-                .child(
-                    Button::icon_only("topbar-mcp-btn", "plug")
-                        .xs()
-                        .active(active_modal == ActiveModal::McpTester)
-                        .on_click(move |_, cx| {
-                            store_mcp
-                                .update(cx, |s, cx| s.open_modal(ActiveModal::McpTester, cx));
-                        }),
-                )
-                .child(
-                    Button::icon_only("topbar-rt-btn", "radio")
-                        .xs()
-                        .active(active_modal == ActiveModal::RealtimeClient)
-                        .on_click(move |_, cx| {
-                            store_rt
-                                .update(cx, |s, cx| s.open_modal(ActiveModal::RealtimeClient, cx));
                         }),
                 )
                 .child(

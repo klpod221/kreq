@@ -29,8 +29,6 @@ pub enum ActiveModal {
     CodeGen,
     Settings,
     CommandPalette,
-    McpTester,
-    RealtimeClient,
     CollectionSettings(String),
     ConfirmCloseTab(String),
 }

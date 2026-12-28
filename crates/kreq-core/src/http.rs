@@ -3,8 +3,9 @@
 
 use crate::models::{
     parse_set_cookie_header, ApiKeyLocation, AuthConfig, BodyConfig, HttpMethod, HttpResponse,
-    RequestData,
+    RequestData, ResponseCookie,
 };
+use crate::realtime::{SseParser, StreamEvent};
 use crate::variables::resolve_template;
 use base64::Engine;
 use reqwest::cookie::Jar;
@@ -15,7 +16,72 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+/// Incremental updates emitted by [`send_request_streaming`] when a server responds with
+/// `text/event-stream` or `application/x-ndjson` / `application/ndjson`.
+#[derive(Debug, Clone)]
+pub enum HttpStreamUpdate {
+    Started {
+        status: u16,
+        status_text: String,
+        headers: Vec<(String, String)>,
+        cookies: Vec<ResponseCookie>,
+        content_type: Option<String>,
+    },
+    Event(StreamEvent),
+}
+
+/// Resolves enabled headers and AuthConfig (`Bearer`, `Basic`, header `ApiKey`) with `{{var}}`
+/// substitution. Shared across HTTP, WebSocket, and MCP requests.
+pub fn resolve_request_headers(
+    req: &RequestData,
+    vars: &HashMap<String, String>,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for row in &req.headers {
+        if !row.enabled {
+            continue;
+        }
+        let k = resolve_template(row.key.trim(), vars);
+        if k.is_empty() {
+            continue;
+        }
+        out.push((k, resolve_template(&row.value, vars)));
+    }
+    match &req.auth {
+        AuthConfig::None | AuthConfig::Inherit => {}
+        AuthConfig::Bearer { token } => {
+            let t = resolve_template(token.trim(), vars);
+            if !t.is_empty() {
+                out.push(("Authorization".to_string(), format!("Bearer {t}")));
+            }
+        }
+        AuthConfig::Basic { username, password } => {
+            let u = resolve_template(username, vars);
+            let p = resolve_template(password, vars);
+            let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"));
+            out.push(("Authorization".to_string(), format!("Basic {encoded}")));
+        }
+        AuthConfig::ApiKey {
+            key,
+            value,
+            location: ApiKeyLocation::Header,
+        } => {
+            let k = resolve_template(key.trim(), vars);
+            let v = resolve_template(value, vars);
+            if !k.is_empty() {
+                out.push((k, v));
+            }
+        }
+        AuthConfig::ApiKey {
+            location: ApiKeyLocation::Query,
+            ..
+        } => {}
+    }
+    out
+}
 
 /// Shared session cookie jar backed by `reqwest::cookie::Jar`.
 pub type CookieJar = Arc<Jar>;
@@ -86,6 +152,20 @@ pub async fn send_request_with_options(
     cancel: CancellationToken,
     cookie_jar: Option<CookieJar>,
     global_proxy: Option<&str>,
+) -> Result<HttpResponse, HttpError> {
+    send_request_streaming(req, vars, cancel, cookie_jar, global_proxy, None).await
+}
+
+/// Same as [`send_request_with_options`], but when the response `Content-Type` is
+/// `text/event-stream` or `application/(x-)ndjson`, streams parsed SSE/NDJSON events to
+/// `stream_tx` in real time.
+pub async fn send_request_streaming(
+    req: &RequestData,
+    vars: &HashMap<String, String>,
+    cancel: CancellationToken,
+    cookie_jar: Option<CookieJar>,
+    global_proxy: Option<&str>,
+    stream_tx: Option<mpsc::UnboundedSender<HttpStreamUpdate>>,
 ) -> Result<HttpResponse, HttpError> {
     let resolved_url = normalize_url(&resolve_template(&req.url, vars));
     if resolved_url.is_empty() {
@@ -310,7 +390,7 @@ pub async fn send_request_with_options(
     builder = builder.headers(header_map);
 
     let start = Instant::now();
-    let response = tokio::select! {
+    let mut response = tokio::select! {
         _ = cancel.cancelled() => return Err(HttpError::Cancelled),
         res = builder.send() => res.map_err(|e| {
             if e.is_timeout() {
@@ -342,9 +422,71 @@ pub async fn send_request_with_options(
         resp_headers.push((k, v));
     }
 
-    let body_bytes = tokio::select! {
-        _ = cancel.cancelled() => return Err(HttpError::Cancelled),
-        res = response.bytes() => res.map_err(|e| HttpError::Network(e.to_string()))?.to_vec(),
+    let is_stream = content_type
+        .as_deref()
+        .map(|ct| {
+            let l = ct.to_ascii_lowercase();
+            l.contains("text/event-stream")
+                || l.contains("application/x-ndjson")
+                || l.contains("application/ndjson")
+        })
+        .unwrap_or(false);
+
+    let body_bytes = if is_stream {
+        if let Some(tx) = &stream_tx {
+            let _ = tx.send(HttpStreamUpdate::Started {
+                status: status_code,
+                status_text: status_text.clone(),
+                headers: resp_headers.clone(),
+                cookies: cookies.clone(),
+                content_type: content_type.clone(),
+            });
+        }
+        let mut parser = SseParser::default();
+        let mut acc = Vec::new();
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    for (ev, data) in parser.finish() {
+                        if let Some(tx) = &stream_tx {
+                            let _ = tx.send(HttpStreamUpdate::Event(StreamEvent::incoming(ev, data)));
+                        }
+                    }
+                    break;
+                }
+                chunk = response.chunk() => match chunk {
+                    Ok(Some(bytes)) => {
+                        acc.extend_from_slice(&bytes);
+                        let text = String::from_utf8_lossy(&bytes);
+                        for (ev, data) in parser.push_chunk(&text) {
+                            if let Some(tx) = &stream_tx {
+                                let _ = tx.send(HttpStreamUpdate::Event(StreamEvent::incoming(ev, data)));
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        for (ev, data) in parser.finish() {
+                            if let Some(tx) = &stream_tx {
+                                let _ = tx.send(HttpStreamUpdate::Event(StreamEvent::incoming(ev, data)));
+                            }
+                        }
+                        break;
+                    }
+                    Err(e) => {
+                        if acc.is_empty() {
+                            return Err(HttpError::Network(e.to_string()));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        acc
+    } else {
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(HttpError::Cancelled),
+            res = response.bytes() => res.map_err(|e| HttpError::Network(e.to_string()))?.to_vec(),
+        }
     };
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let size_bytes = body_bytes.len();
@@ -409,6 +551,7 @@ mod tests {
             },
             settings: Default::default(),
             extract_rules: Vec::new(),
+            ..Default::default()
         };
 
         let resp = send_request(&req, &vars, CancellationToken::new())
@@ -460,6 +603,7 @@ mod tests {
             },
             settings: Default::default(),
             extract_rules: Vec::new(),
+            ..Default::default()
         };
         let r1 = send_request(&mp_req, &HashMap::new(), CancellationToken::new())
             .await
@@ -478,12 +622,103 @@ mod tests {
             },
             settings: Default::default(),
             extract_rules: Vec::new(),
+            ..Default::default()
         };
         let r2 = send_request(&gql_req, &HashMap::new(), CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(r2.status, 200);
 
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn streams_sse_and_ndjson_responses_incrementally() {
+        use crate::realtime::extract_ai_delta;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // 1) OpenAI-style SSE
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = s1.read(&mut buf).await.unwrap();
+            let r1 = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: [DONE]\n\n";
+            s1.write_all(r1.as_bytes()).await.unwrap();
+            s1.shutdown().await.unwrap();
+
+            // 2) Ollama-style NDJSON
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let _ = s2.read(&mut buf).await.unwrap();
+            let r2 = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{\"message\":{\"content\":\"Xin \"}}\n{\"message\":{\"content\":\"chao\"}}\n";
+            s2.write_all(r2.as_bytes()).await.unwrap();
+            s2.shutdown().await.unwrap();
+        });
+
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let req1 = RequestData {
+            method: HttpMethod::Post,
+            url: format!("http://{addr}/v1/chat/completions"),
+            body: BodyConfig::Json {
+                content: r#"{"stream":true}"#.to_string(),
+            },
+            ..Default::default()
+        };
+        let resp1 = send_request_streaming(
+            &req1,
+            &HashMap::new(),
+            CancellationToken::new(),
+            None,
+            None,
+            Some(tx1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp1.status, 200);
+        let mut saw_started = false;
+        let mut out1 = String::new();
+        while let Ok(upd) = rx1.try_recv() {
+            match upd {
+                HttpStreamUpdate::Started { status, .. } => {
+                    assert_eq!(status, 200);
+                    saw_started = true;
+                }
+                HttpStreamUpdate::Event(ev) => {
+                    if let Some(d) = extract_ai_delta(&ev.payload) {
+                        out1.push_str(&d);
+                    }
+                }
+            }
+        }
+        assert!(saw_started);
+        assert_eq!(out1, "Hello");
+
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let req2 = RequestData {
+            method: HttpMethod::Post,
+            url: format!("http://{addr}/api/chat"),
+            ..Default::default()
+        };
+        send_request_streaming(
+            &req2,
+            &HashMap::new(),
+            CancellationToken::new(),
+            None,
+            None,
+            Some(tx2),
+        )
+        .await
+        .unwrap();
+        let mut out2 = String::new();
+        while let Ok(upd) = rx2.try_recv() {
+            if let HttpStreamUpdate::Event(ev) = upd {
+                if let Some(d) = extract_ai_delta(&ev.payload) {
+                    out2.push_str(&d);
+                }
+            }
+        }
+        assert_eq!(out2, "Xin chao");
         server.await.unwrap();
     }
 }

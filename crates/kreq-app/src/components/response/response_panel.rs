@@ -7,10 +7,181 @@ use crate::ui::{
     alert_box, empty_state, AlertKind, Badge, Button, ControlSize, ProgressBar, TabItem, Tabs,
     ToastKind,
 };
+use chrono::{DateTime, Local};
+use gpui::prelude::FluentBuilder;
 use gpui::{
     div, px, App, ClipboardItem, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled,
+    SharedString, StatefulInteractiveElement, Styled,
 };
+use kreq_core::models::RequestProtocol;
+use kreq_core::realtime::{StreamDirection, StreamEvent};
+
+fn format_ts(ms: i64) -> String {
+    DateTime::from_timestamp_millis(ms)
+        .map(|dt| dt.with_timezone(&Local).format("%H:%M:%S%.3f").to_string())
+        .unwrap_or_default()
+}
+
+fn render_stream_log(
+    events: &[StreamEvent],
+    ai_preview: &str,
+    c: klpod221_ui::theme::ThemeColors,
+    ws_clear: gpui::Entity<crate::state::WorkspaceStore>,
+) -> gpui::AnyElement {
+    let preview_box = if !ai_preview.is_empty() {
+        let preview_text = ai_preview.to_string();
+        let copy_text = preview_text.clone();
+        Some(
+            div()
+                .w_full()
+                .max_h(px(180.0))
+                .flex_shrink_0()
+                .rounded_md()
+                .border_1()
+                .border_color(c.accent_border)
+                .bg(c.bg_secondary)
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .px_2p5()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(c.border_subtle)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(Badge::new("AI Stream Preview").xs().accent())
+                        .child(
+                            Button::new("resp-ai-copy", "Copy")
+                                .xs()
+                                .icon("copy")
+                                .on_click(move |_, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_text.clone(),
+                                    ));
+                                    app_store(cx).update(cx, |s, cx| {
+                                        s.push_toast(
+                                            ToastKind::Success,
+                                            "Stream output copied",
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("resp-ai-preview-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .p_2p5()
+                        .text_xs()
+                        .text_color(c.text_primary)
+                        .child(preview_text),
+                ),
+        )
+    } else {
+        None
+    };
+
+    let list = if events.is_empty() {
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(empty_state(
+                "radio",
+                "No stream events yet",
+                "Events will appear here in real time as they arrive.",
+                None,
+            ))
+            .into_any_element()
+    } else {
+        div()
+            .id("resp-stream-events-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(events.iter().rev().enumerate().map(|(idx, ev)| {
+                let badge = match ev.direction {
+                    StreamDirection::Incoming => Badge::new("IN").xs().success(),
+                    StreamDirection::Outgoing => Badge::new("OUT").xs().accent(),
+                    StreamDirection::System => Badge::new("SYS").xs(),
+                };
+                div()
+                    .id(SharedString::from(format!("resp-ev-{idx}")))
+                    .w_full()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_md()
+                    .bg(c.bg_secondary)
+                    .border_1()
+                    .border_color(c.border_subtle)
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(10.0))
+                            .text_color(c.text_dim)
+                            .child(format_ts(ev.timestamp_ms)),
+                    )
+                    .child(div().flex_shrink_0().child(badge))
+                    .when_some(ev.event_type.clone(), |el, t| {
+                        el.child(div().flex_shrink_0().child(Badge::new(t).xs()))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(c.text_primary)
+                            .child(ev.payload.clone()),
+                    )
+            }))
+            .into_any_element()
+    };
+
+    div()
+        .flex_1()
+        .min_h_0()
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .when_some(preview_box, |el, b| el.child(b))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c.text_muted)
+                        .child(format!("{} event(s)", events.len())),
+                )
+                .child(
+                    Button::new("resp-stream-clear", "Clear")
+                        .xs()
+                        .icon("trash-2")
+                        .on_click(move |_, cx| {
+                            ws_clear.update(cx, |w, cx| w.clear_stream_events(cx));
+                        }),
+                ),
+        )
+        .child(list)
+        .into_any_element()
+}
 
 pub fn render_response_panel(cx: &App) -> impl IntoElement {
     let c = Theme::active(cx).colors;
@@ -21,7 +192,119 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
         return div().flex_1().bg(c.bg_primary);
     };
 
-    if tab.loading {
+    if tab.request.protocol == RequestProtocol::WebSocket {
+        let status_badge = if tab.ws_connected {
+            Badge::new("Connected").sm().success()
+        } else if tab.loading {
+            Badge::new("Connecting...").sm().accent()
+        } else {
+            Badge::new("Disconnected").sm()
+        };
+        let events = tab.stream_events.clone();
+        let err = tab.error.clone();
+        return div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(c.bg_primary)
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(c.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(status_badge)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c.text_muted)
+                            .child("WebSocket Event Log"),
+                    ),
+            )
+            .when_some(err, |el, e| {
+                el.child(div().p_3().child(alert_box(AlertKind::Error, e)))
+            })
+            .child(render_stream_log(&events, "", c, ws_ent.clone()));
+    }
+
+    if tab.request.protocol == RequestProtocol::Mcp {
+        let server_badge = tab.mcp_discovery.as_ref().map(|d| {
+            let label = if d.server_info.version.is_empty() {
+                d.server_info.name.clone()
+            } else {
+                format!("{} v{}", d.server_info.name, d.server_info.version)
+            };
+            Badge::new(label).sm().success()
+        });
+        let last_out = tab.mcp_last_output.clone();
+        let err = tab.error.clone();
+        let response_editor = ws.response_editor.clone();
+
+        return div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(c.bg_primary)
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(c.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        server_badge
+                            .unwrap_or_else(|| Badge::new("MCP Disconnected").sm()),
+                    )
+                    .when_some(last_out.clone(), |el, out| {
+                        el.child(
+                            Button::new("mcp-resp-copy", "Copy")
+                                .xs()
+                                .icon("copy")
+                                .on_click(move |_, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(out.clone()));
+                                    app_store(cx).update(cx, |s, cx| {
+                                        s.push_toast(ToastKind::Success, "Result copied", cx);
+                                    });
+                                }),
+                        )
+                    }),
+            )
+            .when_some(err, |el, e| {
+                el.child(div().p_3().child(alert_box(AlertKind::Error, e)))
+            })
+            .child(if last_out.is_some() {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(response_editor)
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(empty_state(
+                        "terminal",
+                        "No tool output yet",
+                        "Discover tools and click Call Tool to inspect the JSON result here.",
+                        None,
+                    ))
+                    .into_any_element()
+            });
+    }
+
+    if tab.loading && !tab.is_streaming {
         let ws_cancel = ws_ent.clone();
         return div()
             .flex_1()
@@ -130,12 +413,19 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
     };
 
     let response_editor = ws.response_editor.clone();
+    let is_streaming = tab.is_streaming;
+    let stream_events = tab.stream_events.clone();
+    let ai_stream_text = tab.ai_stream_text.clone();
+    let has_stream = is_streaming || !stream_events.is_empty();
     let ws_body = ws_ent.clone();
+    let ws_stream = ws_ent.clone();
     let ws_hdrs = ws_ent.clone();
     let ws_ck = ws_ent.clone();
     let ws_pretty = ws_ent.clone();
     let ws_search = ws_ent.clone();
     let ws_search_close = ws_ent.clone();
+    let ws_stop = ws_ent.clone();
+    let ws_clear = ws_ent.clone();
 
     let summary_bar = div()
         .px_3()
@@ -152,6 +442,9 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
                 .items_center()
                 .gap_3()
                 .child(status_badge)
+                .when(is_streaming, |el| {
+                    el.child(Badge::new("Streaming...").xs().accent())
+                })
                 .child(div().text_xs().text_color(c.text_muted).child(time_text))
                 .child(div().text_xs().text_color(c.text_muted).child(size_text)),
         )
@@ -160,6 +453,17 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap_1p5()
+                .when(is_streaming, |el| {
+                    el.child(
+                        Button::new("resp-stream-stop", "Stop")
+                            .xs()
+                            .danger()
+                            .icon("square")
+                            .on_click(move |_, cx| {
+                                ws_stop.update(cx, |w, cx| w.cancel_active_request(cx));
+                            }),
+                    )
+                })
                 .child(
                     Button::new("resp-pretty-toggle", if pretty { "Pretty" } else { "Raw" })
                         .xs()
@@ -230,33 +534,46 @@ pub fn render_response_panel(cx: &App) -> impl IntoElement {
         cookies_tab = cookies_tab.badge(cookie_count.to_string());
     }
 
+    let mut tabs = Tabs::underline()
+        .size(ControlSize::Sm)
+        .item(
+            TabItem::new("res-sub-body", "Body")
+                .active(active_sub == ResponseSubTab::Body)
+                .on_click(move |_, cx| {
+                    ws_body.update(cx, |w, cx| w.set_res_subtab(ResponseSubTab::Body, cx));
+                }),
+        );
+    if has_stream {
+        tabs = tabs.item(
+            TabItem::new("res-sub-stream", "Stream")
+                .badge(stream_events.len().to_string())
+                .active(active_sub == ResponseSubTab::Stream)
+                .on_click(move |_, cx| {
+                    ws_stream.update(cx, |w, cx| w.set_res_subtab(ResponseSubTab::Stream, cx));
+                }),
+        );
+    }
+    tabs = tabs
+        .item(
+            TabItem::new("res-sub-headers", "Headers")
+                .badge(header_count.to_string())
+                .active(active_sub == ResponseSubTab::Headers)
+                .on_click(move |_, cx| {
+                    ws_hdrs.update(cx, |w, cx| w.set_res_subtab(ResponseSubTab::Headers, cx));
+                }),
+        )
+        .item(cookies_tab);
+
     let sub_tabs = div()
         .px_3()
         .border_b_1()
         .border_color(c.border_subtle)
-        .child(
-            Tabs::underline()
-                .size(ControlSize::Sm)
-                .item(
-                    TabItem::new("res-sub-body", "Body")
-                        .active(active_sub == ResponseSubTab::Body)
-                        .on_click(move |_, cx| {
-                            ws_body.update(cx, |w, cx| w.set_res_subtab(ResponseSubTab::Body, cx));
-                        }),
-                )
-                .item(
-                    TabItem::new("res-sub-headers", "Headers")
-                        .badge(header_count.to_string())
-                        .active(active_sub == ResponseSubTab::Headers)
-                        .on_click(move |_, cx| {
-                            ws_hdrs
-                                .update(cx, |w, cx| w.set_res_subtab(ResponseSubTab::Headers, cx));
-                        }),
-                )
-                .item(cookies_tab),
-        );
+        .child(tabs);
 
     let content = match active_sub {
+        ResponseSubTab::Stream => {
+            render_stream_log(&stream_events, &ai_stream_text, c, ws_clear)
+        }
         ResponseSubTab::Body => {
             let mut body_wrap = div().flex_1().min_h_0().flex().flex_col();
             if search_open {

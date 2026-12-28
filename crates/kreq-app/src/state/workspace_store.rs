@@ -6,15 +6,26 @@ use crate::ui::{CodeEditor, ControlSize, KeyValueEntry, KeyValueTable, TextInput
 use chrono::Utc;
 use gpui::{App, AppContext, Context, Entity, Global};
 use kreq_core::extract::run_extract_rules;
-use kreq_core::http::send_request_with_options;
+use kreq_core::http::{resolve_request_headers, send_request_streaming, HttpStreamUpdate};
+use kreq_core::mcp::{mcp_call_tool, mcp_discover, McpDiscovery, McpTransport};
 use kreq_core::models::{
     resolve_effective_request, AuthConfig, BodyConfig, BodyKind, ExtractRule, HistoryEntry,
-    HttpMethod, HttpResponse, KeyValueRow, MultipartField, RequestData, SavedRequest,
+    HttpMethod, HttpResponse, KeyValueRow, MultipartField, RequestData, RequestProtocol,
+    SavedRequest,
 };
-use kreq_core::variables::{apply_query_params, parse_query_params};
+use kreq_core::realtime::{connect_websocket, extract_ai_delta, StreamDirection, StreamEvent};
+use kreq_core::variables::{apply_query_params, parse_query_params, resolve_template};
 use std::sync::Arc;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpResultTab {
+    Tools,
+    Resources,
+    Prompts,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestSubTab {
@@ -29,6 +40,7 @@ pub enum RequestSubTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResponseSubTab {
     Body,
+    Stream,
     Headers,
     Cookies,
 }
@@ -95,6 +107,58 @@ pub struct RequestTabState {
     pub active_req_tab: RequestSubTab,
     pub active_res_tab: ResponseSubTab,
     pub pretty_response: bool,
+    // Live streaming (HTTP SSE/NDJSON) and WebSocket state
+    pub is_streaming: bool,
+    pub stream_events: Vec<StreamEvent>,
+    pub ai_stream_text: String,
+    pub ws_connected: bool,
+    pub ws_outbound_tx: Option<mpsc::UnboundedSender<String>>,
+    // MCP discovery & tool call state
+    pub mcp_discovery: Option<McpDiscovery>,
+    pub mcp_selected_tool: Option<usize>,
+    pub mcp_calling: bool,
+    pub mcp_result_tab: McpResultTab,
+    pub mcp_last_output: Option<String>,
+}
+
+impl RequestTabState {
+    fn new(
+        id: String,
+        saved_request_id: Option<String>,
+        name: String,
+        dirty: bool,
+        request: RequestData,
+    ) -> Self {
+        let active_req_tab = match request.protocol {
+            RequestProtocol::WebSocket => RequestSubTab::Body,
+            RequestProtocol::Mcp => RequestSubTab::Body,
+            RequestProtocol::Http => RequestSubTab::Params,
+        };
+        Self {
+            id,
+            saved_request_id,
+            name,
+            dirty,
+            request,
+            loading: false,
+            cancel_token: None,
+            response: None,
+            error: None,
+            active_req_tab,
+            active_res_tab: ResponseSubTab::Body,
+            pretty_response: true,
+            is_streaming: false,
+            stream_events: Vec::new(),
+            ai_stream_text: String::new(),
+            ws_connected: false,
+            ws_outbound_tx: None,
+            mcp_discovery: None,
+            mcp_selected_tool: None,
+            mcp_calling: false,
+            mcp_result_tab: McpResultTab::Tools,
+            mcp_last_output: None,
+        }
+    }
 }
 
 pub struct WorkspaceStore {
@@ -120,6 +184,9 @@ pub struct WorkspaceStore {
     pub extract_path_input: Entity<TextInput>,
     pub extract_var_input: Entity<TextInput>,
     pub resp_search_input: Entity<TextInput>,
+    pub ws_message_input: Entity<TextInput>,
+    pub mcp_args_input: Entity<TextInput>,
+    pub mcp_tool_args_editor: Entity<CodeEditor>,
     pub resp_search_open: bool,
     syncing: bool,
 }
@@ -132,20 +199,13 @@ impl WorkspaceStore {
             ..Default::default()
         };
         let tab_id = Uuid::new_v4().to_string();
-        let initial_tab = RequestTabState {
-            id: tab_id.clone(),
-            saved_request_id: None,
-            name: "Untitled Request".to_string(),
-            dirty: false,
-            request: initial_req.clone(),
-            loading: false,
-            cancel_token: None,
-            response: None,
-            error: None,
-            active_req_tab: RequestSubTab::Params,
-            active_res_tab: ResponseSubTab::Body,
-            pretty_response: true,
-        };
+        let initial_tab = RequestTabState::new(
+            tab_id.clone(),
+            None,
+            "Untitled Request".to_string(),
+            false,
+            initial_req.clone(),
+        );
 
         let ws_url = cx.entity().clone();
         let url_input = cx.new(|cx| {
@@ -299,6 +359,34 @@ impl WorkspaceStore {
             })
         });
 
+        let ws_msg = cx.entity().clone();
+        let ws_message_input = cx.new(|cx| {
+            TextInput::new("Message to send (Enter to send)...", cx)
+                .size(ControlSize::Sm)
+                .with_on_event(move |action, _, cx| {
+                    if let TextInputAction::Submit(_) = action {
+                        ws_msg.update(cx, |this, cx| this.send_ws_message(cx));
+                    }
+                })
+        });
+        let ws_mcp_args = cx.entity().clone();
+        let mcp_args_input = cx.new(|cx| {
+            TextInput::new("--stdio", cx)
+                .size(ControlSize::Sm)
+                .with_on_event(move |action, _, cx| {
+                    if matches!(action, TextInputAction::Changed) {
+                        ws_mcp_args.update(cx, |this, cx| {
+                            let val = this.mcp_args_input.read(cx).value().to_string();
+                            if let Some(tab) = this.active_tab_mut() {
+                                tab.request.mcp_args = val;
+                                tab.dirty = true;
+                            }
+                        });
+                    }
+                })
+        });
+        let mcp_tool_args_editor = cx.new(|cx| CodeEditor::new("{}", "args.json", cx));
+
         Self {
             tabs: vec![initial_tab],
             active_tab_id: tab_id,
@@ -321,6 +409,9 @@ impl WorkspaceStore {
             extract_path_input,
             extract_var_input,
             resp_search_input,
+            ws_message_input,
+            mcp_args_input,
+            mcp_tool_args_editor,
             resp_search_open: false,
             syncing: false,
         }
@@ -352,11 +443,13 @@ impl WorkspaceStore {
         let basic_p = self.basic_pass_input.read(cx).value().to_string();
         let ak_k = self.api_key_name_input.read(cx).value().to_string();
         let ak_v = self.api_key_value_input.read(cx).value().to_string();
+        let mcp_args = self.mcp_args_input.read(cx).value().to_string();
 
         if let Some(tab) = self.active_tab_mut() {
             tab.request.url = url;
             tab.request.params = params;
             tab.request.headers = headers;
+            tab.request.mcp_args = mcp_args;
             if let Ok(ms) = timeout_str.trim().parse::<u64>() {
                 tab.request.settings.timeout_ms = ms.max(1000);
             }
@@ -489,7 +582,22 @@ impl WorkspaceStore {
             }
         }
 
-        self.sync_response_editor_internal(resp.as_ref(), pretty, cx);
+        let mcp_args_val = req.mcp_args.clone();
+        self.mcp_args_input
+            .update(cx, |i, cx| i.set_value(mcp_args_val, cx));
+
+        if req.protocol == RequestProtocol::Mcp {
+            let out = self
+                .active_tab()
+                .and_then(|t| t.mcp_last_output.clone())
+                .unwrap_or_default();
+            self.response_editor.update(cx, |e, cx| {
+                e.set_language("result.json", cx);
+                e.reset_content(&out, cx);
+            });
+        } else {
+            self.sync_response_editor_internal(resp.as_ref(), pretty, cx);
+        }
         self.syncing = false;
     }
 
@@ -881,24 +989,113 @@ impl WorkspaceStore {
     }
 
     pub fn new_tab(&mut self, cx: &mut Context<Self>) {
+        self.new_tab_with_protocol(RequestProtocol::Http, cx);
+    }
+
+    pub fn new_tab_with_protocol(&mut self, protocol: RequestProtocol, cx: &mut Context<Self>) {
         self.flush_active_editors(cx);
         let id = Uuid::new_v4().to_string();
-        self.tabs.push(RequestTabState {
-            id: id.clone(),
-            saved_request_id: None,
-            name: "Untitled Request".to_string(),
-            dirty: false,
-            request: RequestData::default(),
-            loading: false,
-            cancel_token: None,
-            response: None,
-            error: None,
-            active_req_tab: RequestSubTab::Params,
-            active_res_tab: ResponseSubTab::Body,
-            pretty_response: true,
-        });
+        let (name, request) = match protocol {
+            RequestProtocol::Http => ("Untitled Request".to_string(), RequestData::default()),
+            RequestProtocol::WebSocket => (
+                "WebSocket".to_string(),
+                RequestData {
+                    protocol: RequestProtocol::WebSocket,
+                    url: "wss://echo.websocket.events".to_string(),
+                    ..Default::default()
+                },
+            ),
+            RequestProtocol::Mcp => (
+                "MCP Server".to_string(),
+                RequestData {
+                    protocol: RequestProtocol::Mcp,
+                    url: "http://127.0.0.1:8080/mcp".to_string(),
+                    mcp_args: "--stdio".to_string(),
+                    ..Default::default()
+                },
+            ),
+        };
+        self.tabs
+            .push(RequestTabState::new(id.clone(), None, name, false, request));
         self.active_tab_id = id;
         self.load_active_editors(cx);
+        cx.notify();
+    }
+
+    pub fn set_protocol(&mut self, protocol: RequestProtocol, cx: &mut Context<Self>) {
+        self.flush_active_editors(cx);
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        if tab.request.protocol == protocol {
+            return;
+        }
+        if let Some(tok) = tab.cancel_token.take() {
+            tok.cancel();
+        }
+        tab.loading = false;
+        tab.is_streaming = false;
+        tab.ws_connected = false;
+        tab.ws_outbound_tx = None;
+        tab.error = None;
+        tab.request.protocol = protocol;
+        tab.dirty = true;
+        let url_trimmed = tab.request.url.trim().to_string();
+        if url_trimmed.is_empty()
+            || url_trimmed == "https://httpbin.org/get"
+            || url_trimmed == "wss://echo.websocket.events"
+            || url_trimmed == "http://127.0.0.1:8080/mcp"
+        {
+            tab.request.url = match protocol {
+                RequestProtocol::Http => "https://httpbin.org/get".to_string(),
+                RequestProtocol::WebSocket => "wss://echo.websocket.events".to_string(),
+                RequestProtocol::Mcp => "http://127.0.0.1:8080/mcp".to_string(),
+            };
+        }
+        if protocol == RequestProtocol::Mcp && tab.request.mcp_args.is_empty() {
+            tab.request.mcp_args = "--stdio".to_string();
+        }
+        tab.active_req_tab = match protocol {
+            RequestProtocol::Http => RequestSubTab::Params,
+            RequestProtocol::WebSocket | RequestProtocol::Mcp => RequestSubTab::Body,
+        };
+        self.load_active_editors(cx);
+        cx.notify();
+    }
+
+    pub fn set_mcp_stdio(&mut self, is_stdio: bool, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.request.mcp_stdio = is_stdio;
+            tab.dirty = true;
+            if is_stdio && tab.request.url.starts_with("http") {
+                tab.request.url = "kerminal-mcp".to_string();
+            } else if !is_stdio && !tab.request.url.starts_with("http") {
+                tab.request.url = "http://127.0.0.1:8080/mcp".to_string();
+            }
+        }
+        self.load_active_editors(cx);
+        cx.notify();
+    }
+
+    pub fn set_mcp_result_tab(&mut self, res_tab: McpResultTab, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.mcp_result_tab = res_tab;
+        }
+        cx.notify();
+    }
+
+    pub fn select_mcp_tool(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.mcp_selected_tool = Some(idx);
+        }
+        cx.notify();
+    }
+
+    pub fn clear_stream_events(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.stream_events.clear();
+            tab.ai_stream_text.clear();
+        }
         cx.notify();
     }
 
@@ -955,20 +1152,13 @@ impl WorkspaceStore {
         }
         self.flush_active_editors(cx);
         let id = Uuid::new_v4().to_string();
-        self.tabs.push(RequestTabState {
-            id: id.clone(),
-            saved_request_id: Some(saved.id),
-            name: saved.name,
-            dirty: false,
-            request: saved.request,
-            loading: false,
-            cancel_token: None,
-            response: None,
-            error: None,
-            active_req_tab: RequestSubTab::Params,
-            active_res_tab: ResponseSubTab::Body,
-            pretty_response: true,
-        });
+        self.tabs.push(RequestTabState::new(
+            id.clone(),
+            Some(saved.id),
+            saved.name,
+            false,
+            saved.request,
+        ));
         self.active_tab_id = id;
         self.load_active_editors(cx);
         cx.notify();
@@ -978,20 +1168,8 @@ impl WorkspaceStore {
         self.flush_active_editors(cx);
         let id = Uuid::new_v4().to_string();
         let name = derive_tab_name(&entry.url, "History Request");
-        self.tabs.push(RequestTabState {
-            id: id.clone(),
-            saved_request_id: None,
-            name,
-            dirty: false,
-            request: entry.request,
-            loading: false,
-            cancel_token: None,
-            response: None,
-            error: None,
-            active_req_tab: RequestSubTab::Params,
-            active_res_tab: ResponseSubTab::Body,
-            pretty_response: true,
-        });
+        self.tabs
+            .push(RequestTabState::new(id.clone(), None, name, false, entry.request));
         self.active_tab_id = id;
         self.load_active_editors(cx);
         cx.notify();
@@ -1005,20 +1183,8 @@ impl WorkspaceStore {
     ) {
         self.flush_active_editors(cx);
         let id = Uuid::new_v4().to_string();
-        self.tabs.push(RequestTabState {
-            id: id.clone(),
-            saved_request_id: None,
-            name,
-            dirty: true,
-            request,
-            loading: false,
-            cancel_token: None,
-            response: None,
-            error: None,
-            active_req_tab: RequestSubTab::Params,
-            active_res_tab: ResponseSubTab::Body,
-            pretty_response: true,
-        });
+        self.tabs
+            .push(RequestTabState::new(id.clone(), None, name, true, request));
         self.active_tab_id = id;
         self.load_active_editors(cx);
         cx.notify();
@@ -1052,10 +1218,11 @@ impl WorkspaceStore {
             let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
                 return;
             };
-            if tab.loading {
+            if tab.loading || tab.ws_connected {
                 return;
             }
             tab.loading = true;
+            tab.is_streaming = false;
             tab.error = None;
             tab.cancel_token = Some(cancel.clone());
             tab.request.clone()
@@ -1072,67 +1239,404 @@ impl WorkspaceStore {
                 .and_then(|sr| s.collections.iter().find(|c| c.id == sr.collection_id));
             resolve_effective_request(&req_raw, parent_col)
         };
+
+        match req.protocol {
+            RequestProtocol::WebSocket => {
+                let url = resolve_template(req.url.trim(), &vars);
+                if url.is_empty() {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.loading = false;
+                        tab.cancel_token = None;
+                        tab.error = Some("WebSocket URL is empty".to_string());
+                    }
+                    cx.notify();
+                    return;
+                }
+                let headers = resolve_request_headers(&req, &vars);
+                let (out_tx, out_rx) = mpsc::unbounded_channel::<String>();
+                let (in_tx, mut in_rx) = mpsc::unbounded_channel::<StreamEvent>();
+                let (ui_tx, ui_rx) = async_channel::unbounded::<StreamEvent>();
+                let (done_tx, done_rx) = async_channel::bounded::<Result<(), String>>(1);
+
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    tab.ws_outbound_tx = Some(out_tx);
+                    tab.stream_events
+                        .push(StreamEvent::system(format!("Connecting to {url}...")));
+                }
+                cx.notify();
+
+                let tid_ev = tab_id.clone();
+                let tid_done = tab_id.clone();
+                rt.spawn(async move {
+                    let fwd = tokio::spawn(async move {
+                        while let Some(ev) = in_rx.recv().await {
+                            if ui_tx.send(ev).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    let res = connect_websocket(&url, &headers, out_rx, in_tx, cancel).await;
+                    let _ = fwd.await;
+                    let _ = done_tx.send(res).await;
+                });
+
+                cx.spawn(async move |this, cx| {
+                    while let Ok(ev) = ui_rx.recv().await {
+                        if this
+                            .update(cx, |w, cx| {
+                                if let Some(tab) = w.tabs.iter_mut().find(|t| t.id == tid_ev) {
+                                    if ev.direction == StreamDirection::System
+                                        && ev.payload.contains("Connected")
+                                    {
+                                        tab.loading = false;
+                                        tab.ws_connected = true;
+                                    }
+                                    tab.stream_events.push(ev);
+                                    if tab.stream_events.len() > 500 {
+                                        let drain = tab.stream_events.len() - 500;
+                                        tab.stream_events.drain(0..drain);
+                                    }
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+
+                cx.spawn(async move |this, cx| {
+                    if let Ok(res) = done_rx.recv().await {
+                        let _ = this.update(cx, |w, cx| {
+                            if let Some(tab) = w.tabs.iter_mut().find(|t| t.id == tid_done) {
+                                tab.loading = false;
+                                tab.ws_connected = false;
+                                tab.ws_outbound_tx = None;
+                                tab.cancel_token = None;
+                                if let Err(err) = res {
+                                    tab.error = Some(err.clone());
+                                    tab.stream_events
+                                        .push(StreamEvent::system(format!("Error: {err}")));
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+                return;
+            }
+            RequestProtocol::Mcp => {
+                let transport = self.build_mcp_transport(&req, &vars);
+                cx.notify();
+                rt.spawn_to_gpui(
+                    cx,
+                    async move { mcp_discover(&transport).await },
+                    move |this, res, cx| {
+                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            tab.loading = false;
+                            tab.cancel_token = None;
+                            match res {
+                                Ok(disc) => {
+                                    tab.mcp_selected_tool =
+                                        (!disc.tools.is_empty()).then_some(0);
+                                    tab.mcp_discovery = Some(disc);
+                                    tab.error = None;
+                                }
+                                Err(e) => {
+                                    tab.error = Some(e);
+                                }
+                            }
+                        }
+                        cx.notify();
+                    },
+                );
+                return;
+            }
+            RequestProtocol::Http => {}
+        }
+
+        // HTTP (with automatic SSE / NDJSON / AI streaming)
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            tab.stream_events.clear();
+            tab.ai_stream_text.clear();
+        }
         let extract_rules = req_raw.extract_rules.clone();
+        let req_for_hist = req_raw.clone();
         cx.notify();
 
-        let req_for_hist = req_raw.clone();
+        let (st_tx, mut st_rx) = mpsc::unbounded_channel::<HttpStreamUpdate>();
+        let (ui_tx, ui_rx) = async_channel::unbounded::<HttpStreamUpdate>();
+        let (done_tx, done_rx) =
+            async_channel::bounded::<Result<HttpResponse, kreq_core::HttpError>>(1);
+
+        rt.spawn(async move {
+            let fwd = tokio::spawn(async move {
+                while let Some(u) = st_rx.recv().await {
+                    if ui_tx.send(u).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let res = send_request_streaming(
+                &req,
+                &vars,
+                cancel,
+                cookie_jar,
+                global_proxy.as_deref(),
+                Some(st_tx),
+            )
+            .await;
+            let _ = fwd.await;
+            let _ = done_tx.send(res).await;
+        });
+
+        let tid_stream = tab_id.clone();
+        cx.spawn(async move |this, cx| {
+            while let Ok(upd) = ui_rx.recv().await {
+                if this
+                    .update(cx, |w, cx| {
+                        if let Some(tab) = w.tabs.iter_mut().find(|t| t.id == tid_stream) {
+                            match upd {
+                                HttpStreamUpdate::Started {
+                                    status,
+                                    status_text,
+                                    headers,
+                                    cookies,
+                                    content_type,
+                                } => {
+                                    tab.is_streaming = true;
+                                    tab.active_res_tab = ResponseSubTab::Stream;
+                                    tab.response = Some(HttpResponse {
+                                        status,
+                                        status_text,
+                                        headers,
+                                        cookies,
+                                        body_bytes: Vec::new(),
+                                        content_type,
+                                        elapsed_ms: 0,
+                                        size_bytes: 0,
+                                    });
+                                }
+                                HttpStreamUpdate::Event(ev) => {
+                                    if let Some(tok) = extract_ai_delta(&ev.payload) {
+                                        tab.ai_stream_text.push_str(&tok);
+                                    }
+                                    tab.stream_events.push(ev);
+                                    if tab.stream_events.len() > 500 {
+                                        let drain = tab.stream_events.len() - 500;
+                                        tab.stream_events.drain(0..drain);
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = done_rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    let is_active = this.active_tab_id == tab_id;
+                    let mut record = None;
+                    let mut sync_resp = None;
+                    let mut pretty = true;
+
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.loading = false;
+                        tab.is_streaming = false;
+                        tab.cancel_token = None;
+                        pretty = tab.pretty_response;
+                        match result {
+                            Ok(resp) => {
+                                record = Some(HistoryEntry {
+                                    id: Uuid::new_v4().to_string(),
+                                    method: req_for_hist.method,
+                                    url: req_for_hist.url.clone(),
+                                    status: Some(resp.status),
+                                    elapsed_ms: Some(resp.elapsed_ms),
+                                    request: req_for_hist.clone(),
+                                    created_at: Utc::now().timestamp(),
+                                });
+                                tab.response = Some(resp.clone());
+                                tab.error = None;
+                                sync_resp = Some(resp);
+                            }
+                            Err(e) => {
+                                record = Some(HistoryEntry {
+                                    id: Uuid::new_v4().to_string(),
+                                    method: req_for_hist.method,
+                                    url: req_for_hist.url.clone(),
+                                    status: None,
+                                    elapsed_ms: None,
+                                    request: req_for_hist.clone(),
+                                    created_at: Utc::now().timestamp(),
+                                });
+                                tab.error = Some(e.to_string());
+                            }
+                        }
+                    }
+
+                    if is_active {
+                        this.sync_response_editor_internal(sync_resp.as_ref(), pretty, cx);
+                    }
+                    if let Some(entry) = record {
+                        app_store(cx).update(cx, |s, cx| s.record_history(entry, cx));
+                    }
+                    if let Some(resp) = &sync_resp {
+                        let extracted = run_extract_rules(&resp.body_bytes, &extract_rules);
+                        if !extracted.is_empty() {
+                            app_store(cx)
+                                .update(cx, |s, cx| s.apply_extracted_vars(extracted, cx));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn send_ws_message(&mut self, cx: &mut Context<Self>) {
+        let msg = self.ws_message_input.read(cx).value().to_string();
+        if msg.is_empty() {
+            return;
+        }
+        let Some(tx) = self.active_tab().and_then(|t| t.ws_outbound_tx.as_ref()) else {
+            app_store(cx).update(cx, |s, cx| {
+                s.push_toast(ToastKind::Error, "Connect WebSocket first", cx);
+            });
+            return;
+        };
+        if tx.send(msg).is_ok() {
+            self.ws_message_input
+                .update(cx, |i, cx| i.set_value("", cx));
+        }
+        cx.notify();
+    }
+
+    fn build_mcp_transport(
+        &self,
+        req: &RequestData,
+        vars: &std::collections::HashMap<String, String>,
+    ) -> McpTransport {
+        if req.mcp_stdio {
+            let cmd = resolve_template(req.url.trim(), vars);
+            let args = resolve_template(req.mcp_args.trim(), vars)
+                .split_whitespace()
+                .map(String::from)
+                .collect();
+            McpTransport::Stdio {
+                command: cmd,
+                args,
+                env: Vec::new(),
+            }
+        } else {
+            let url = resolve_template(req.url.trim(), vars);
+            let bearer_token = match &req.auth {
+                AuthConfig::Bearer { token } => resolve_template(token.trim(), vars),
+                _ => String::new(),
+            };
+            McpTransport::StreamableHttp { url, bearer_token }
+        }
+    }
+
+    pub fn call_active_mcp_tool(&mut self, cx: &mut Context<Self>) {
+        self.flush_active_editors(cx);
+        let store = app_store(cx);
+        let (rt, vars) = {
+            let s = store.read(cx);
+            (s.rt.clone(), s.active_vars())
+        };
+        let tab_id = self.active_tab_id.clone();
+        let args_str = self.mcp_tool_args_editor.read(cx).content();
+        let args_json: serde_json::Value = if args_str.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            match serde_json::from_str(&args_str) {
+                Ok(v) => v,
+                Err(e) => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.error = Some(format!("Invalid JSON arguments: {e}"));
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+
+        let (req_raw, session_id, tool_name) = {
+            let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                return;
+            };
+            let Some(disc) = &tab.mcp_discovery else {
+                return;
+            };
+            let Some(idx) = tab.mcp_selected_tool else {
+                return;
+            };
+            let Some(tool) = disc.tools.get(idx) else {
+                return;
+            };
+            tab.mcp_calling = true;
+            tab.error = None;
+            (
+                tab.request.clone(),
+                disc.session_id.clone(),
+                tool.name.clone(),
+            )
+        };
+        let req = {
+            let s = store.read(cx);
+            let saved_id = self
+                .tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .and_then(|t| t.saved_request_id.as_deref());
+            let parent_col = saved_id
+                .and_then(|sid| s.saved_requests.iter().find(|r| r.id == sid))
+                .and_then(|sr| s.collections.iter().find(|c| c.id == sr.collection_id));
+            resolve_effective_request(&req_raw, parent_col)
+        };
+        let transport = self.build_mcp_transport(&req, &vars);
+        cx.notify();
+
         rt.spawn_to_gpui(
             cx,
             async move {
-                send_request_with_options(&req, &vars, cancel, cookie_jar, global_proxy.as_deref())
-                    .await
+                mcp_call_tool(&transport, session_id.as_deref(), &tool_name, args_json).await
             },
-            move |this, result, cx| {
+            move |this, res, cx| {
                 let is_active = this.active_tab_id == tab_id;
-                let mut record = None;
-                let mut sync_resp = None;
-                let mut pretty = true;
-
+                let mut out_text = None;
                 if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
-                    tab.loading = false;
-                    tab.cancel_token = None;
-                    pretty = tab.pretty_response;
-                    match result {
-                        Ok(resp) => {
-                            record = Some(HistoryEntry {
-                                id: Uuid::new_v4().to_string(),
-                                method: req_for_hist.method,
-                                url: req_for_hist.url.clone(),
-                                status: Some(resp.status),
-                                elapsed_ms: Some(resp.elapsed_ms),
-                                request: req_for_hist.clone(),
-                                created_at: Utc::now().timestamp(),
-                            });
-                            tab.response = Some(resp.clone());
-                            tab.error = None;
-                            sync_resp = Some(resp);
+                    tab.mcp_calling = false;
+                    match res {
+                        Ok(val) => {
+                            let pretty = serde_json::to_string_pretty(&val)
+                                .unwrap_or_else(|_| val.to_string());
+                            tab.mcp_last_output = Some(pretty.clone());
+                            out_text = Some(pretty);
                         }
                         Err(e) => {
-                            record = Some(HistoryEntry {
-                                id: Uuid::new_v4().to_string(),
-                                method: req_for_hist.method,
-                                url: req_for_hist.url.clone(),
-                                status: None,
-                                elapsed_ms: None,
-                                request: req_for_hist.clone(),
-                                created_at: Utc::now().timestamp(),
-                            });
-                            tab.error = Some(e.to_string());
+                            tab.error = Some(e);
                         }
                     }
                 }
-
                 if is_active {
-                    this.sync_response_editor_internal(sync_resp.as_ref(), pretty, cx);
-                }
-
-                if let Some(entry) = record {
-                    app_store(cx).update(cx, |s, cx| s.record_history(entry, cx));
-                }
-                if let Some(resp) = &sync_resp {
-                    let extracted = run_extract_rules(&resp.body_bytes, &extract_rules);
-                    if !extracted.is_empty() {
-                        app_store(cx).update(cx, |s, cx| s.apply_extracted_vars(extracted, cx));
+                    if let Some(text) = out_text {
+                        this.response_editor.update(cx, |e, cx| {
+                            e.set_language("result.json", cx);
+                            e.reset_content(&text, cx);
+                        });
                     }
                 }
                 cx.notify();
@@ -1146,6 +1650,9 @@ impl WorkspaceStore {
                 tok.cancel();
             }
             tab.loading = false;
+            tab.is_streaming = false;
+            tab.ws_connected = false;
+            tab.ws_outbound_tx = None;
         }
         cx.notify();
     }

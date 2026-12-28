@@ -232,6 +232,7 @@ pub fn import_openapi_value(root: &Value) -> Result<ImportedBundle, ImportError>
                     body,
                     settings: Default::default(),
                     extract_rules: Vec::new(),
+                    ..Default::default()
                 },
             ));
         }

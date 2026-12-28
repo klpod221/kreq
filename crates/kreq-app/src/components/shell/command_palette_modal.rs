@@ -52,7 +52,24 @@ impl Render for CommandPaletteModal {
         let saved_requests = store_ent.read(cx).saved_requests.clone();
 
         let actions: Vec<(&'static str, &'static str, &'static str, ActiveModalAction)> = vec![
-            ("New Request Tab", "Ctrl+T", "plus", ActiveModalAction::NewTab),
+            (
+                "New Request Tab",
+                "Ctrl+T",
+                "plus",
+                ActiveModalAction::NewTab,
+            ),
+            (
+                "New WebSocket Tab",
+                "",
+                "radio",
+                ActiveModalAction::NewWsTab,
+            ),
+            (
+                "New MCP Server Tab",
+                "",
+                "plug",
+                ActiveModalAction::NewMcpTab,
+            ),
             ("Send Active Request", "Ctrl+Enter", "play", ActiveModalAction::Send),
             ("Save Active Request", "Ctrl+S", "save", ActiveModalAction::Save),
             (
@@ -66,18 +83,6 @@ impl Render for CommandPaletteModal {
                 "",
                 "code",
                 ActiveModalAction::OpenModal(ActiveModal::CodeGen),
-            ),
-            (
-                "Open MCP Server Tester",
-                "",
-                "plug",
-                ActiveModalAction::OpenModal(ActiveModal::McpTester),
-            ),
-            (
-                "Open WebSocket / SSE Client",
-                "",
-                "radio",
-                ActiveModalAction::OpenModal(ActiveModal::RealtimeClient),
             ),
             (
                 "Manage Environments",
@@ -152,6 +157,22 @@ impl Render for CommandPaletteModal {
                                         ActiveModalAction::NewTab => {
                                             workspace_store(cx).update(cx, |w, cx| w.new_tab(cx));
                                         }
+                                        ActiveModalAction::NewWsTab => {
+                                            workspace_store(cx).update(cx, |w, cx| {
+                                                w.new_tab_with_protocol(
+                                                    kreq_core::models::RequestProtocol::WebSocket,
+                                                    cx,
+                                                )
+                                            });
+                                        }
+                                        ActiveModalAction::NewMcpTab => {
+                                            workspace_store(cx).update(cx, |w, cx| {
+                                                w.new_tab_with_protocol(
+                                                    kreq_core::models::RequestProtocol::Mcp,
+                                                    cx,
+                                                )
+                                            });
+                                        }
                                         ActiveModalAction::Send => {
                                             workspace_store(cx)
                                                 .update(cx, |w, cx| w.send_active_request(cx));
@@ -183,8 +204,8 @@ impl Render for CommandPaletteModal {
                         },
                     ))
                     .children(filtered_reqs.into_iter().map(|req| {
-                        let m_hex = req.request.method.badge_color_hex(is_light);
-                        let m_str = req.request.method.as_str().to_string();
+                        let m_hex = req.request.badge_color_hex(is_light);
+                        let m_str = req.request.badge_label().to_string();
                         let req_open = req.clone();
                         ListRow::new(SharedString::from(format!("cp-req-{}", req.id)))
                             .compact()
@@ -229,6 +250,8 @@ impl Render for CommandPaletteModal {
 #[derive(Clone)]
 enum ActiveModalAction {
     NewTab,
+    NewWsTab,
+    NewMcpTab,
     Send,
     Save,
     OpenModal(ActiveModal),

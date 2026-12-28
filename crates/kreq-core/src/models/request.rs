@@ -5,6 +5,25 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestProtocol {
+    #[default]
+    Http,
+    WebSocket,
+    Mcp,
+}
+
+impl RequestProtocol {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::WebSocket => "ws",
+            Self::Mcp => "mcp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum HttpMethod {
     #[default]
@@ -298,6 +317,8 @@ impl ExtractRule {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestData {
+    #[serde(default)]
+    pub protocol: RequestProtocol,
     pub method: HttpMethod,
     pub url: String,
     #[serde(default)]
@@ -312,11 +333,46 @@ pub struct RequestData {
     pub settings: RequestSettings,
     #[serde(default)]
     pub extract_rules: Vec<ExtractRule>,
+    #[serde(default)]
+    pub mcp_stdio: bool,
+    #[serde(default)]
+    pub mcp_args: String,
+}
+
+impl RequestData {
+    pub fn badge_label(&self) -> &'static str {
+        match self.protocol {
+            RequestProtocol::WebSocket => "WS",
+            RequestProtocol::Mcp => "MCP",
+            RequestProtocol::Http => self.method.as_str(),
+        }
+    }
+
+    pub fn badge_color_hex(&self, is_light: bool) -> u32 {
+        match self.protocol {
+            RequestProtocol::WebSocket => {
+                if is_light {
+                    0x7c3aed
+                } else {
+                    0xa78bfa
+                }
+            }
+            RequestProtocol::Mcp => {
+                if is_light {
+                    0x0d9488
+                } else {
+                    0x2dd4bf
+                }
+            }
+            RequestProtocol::Http => self.method.badge_color_hex(is_light),
+        }
+    }
 }
 
 impl Default for RequestData {
     fn default() -> Self {
         Self {
+            protocol: RequestProtocol::Http,
             method: HttpMethod::Get,
             url: String::new(),
             params: Vec::new(),
@@ -330,6 +386,8 @@ impl Default for RequestData {
             body: BodyConfig::None,
             settings: RequestSettings::default(),
             extract_rules: Vec::new(),
+            mcp_stdio: false,
+            mcp_args: String::new(),
         }
     }
 }

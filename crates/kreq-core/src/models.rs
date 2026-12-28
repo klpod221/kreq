@@ -13,7 +13,7 @@ pub use environment::Environment;
 pub use history::HistoryEntry;
 pub use request::{
     ApiKeyLocation, AuthConfig, BodyConfig, BodyKind, ExtractRule, HttpMethod, KeyValueRow,
-    MultipartField, RequestData, RequestSettings,
+    MultipartField, RequestData, RequestProtocol, RequestSettings,
 };
 pub use response::{parse_set_cookie_header, HttpResponse, ResponseCookie};
 pub use settings::{AppSettings, DEFAULT_ACCENT_HEX_DARK, DEFAULT_ACCENT_HEX_LIGHT};

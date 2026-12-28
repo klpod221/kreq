@@ -163,6 +163,7 @@ pub fn parse_curl(input: &str) -> Result<RequestData, ImportError> {
         body,
         settings: Default::default(),
         extract_rules: Vec::new(),
+        ..Default::default()
     })
 }
 

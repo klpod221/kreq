@@ -13,15 +13,17 @@ pub mod storage;
 pub mod variables;
 
 pub use extract::{extract_json_path, run_extract_rules};
-pub use http::{new_cookie_jar, send_request, send_request_with_options, CookieJar, HttpError};
+pub use http::{
+    new_cookie_jar, resolve_request_headers, send_request, send_request_streaming,
+    send_request_with_options, CookieJar, HttpError, HttpStreamUpdate,
+};
 pub use mcp::{
     mcp_call_tool, mcp_discover, McpDiscovery, McpPrompt, McpResource, McpServerInfo, McpTool,
     McpTransport,
 };
 pub use models::*;
 pub use realtime::{
-    connect_sse, connect_websocket, extract_ai_delta, RealtimeProtocol, SseParser, StreamDirection,
-    StreamEvent,
+    connect_websocket, extract_ai_delta, SseParser, StreamDirection, StreamEvent,
 };
 pub use state::AppState;
 pub use storage::{DatabaseService, StorageError};

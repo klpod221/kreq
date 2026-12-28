@@ -493,8 +493,8 @@ impl Render for SidebarView {
                                             editing_folder_id.as_deref() == Some(req.id.as_str());
                                         let s_del_req = store_ent.clone();
                                         let self_set_folder = self_view.clone();
-                                        let m_hex = req.request.method.badge_color_hex(is_light);
-                                        let m_str = req.request.method.as_str().to_string();
+                                        let m_hex = req.request.badge_color_hex(is_light);
+                                        let m_str = req.request.badge_label().to_string();
 
                                         div()
                                             .flex()

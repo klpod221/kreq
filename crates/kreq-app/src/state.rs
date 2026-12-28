@@ -6,5 +6,6 @@ pub mod workspace_store;
 
 pub use app_store::{app_store, ActiveModal, AppStore, AppStoreHandle, SidebarTab};
 pub use workspace_store::{
-    workspace_store, RequestSubTab, ResponseSubTab, WorkspaceStore, WorkspaceStoreHandle,
+    workspace_store, McpResultTab, RequestSubTab, ResponseSubTab, WorkspaceStore,
+    WorkspaceStoreHandle,
 };

@@ -1,17 +1,17 @@
 // Copyright (C) 2026 Bùi Thanh Xuân (klpod221)
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::state::{workspace_store, RequestSubTab};
+use crate::state::{workspace_store, McpResultTab, RequestSubTab};
 use crate::theme::Theme;
 use crate::ui::{
-    checkbox, divider, empty_state, form_field, select_field_sized, toggle_switch, Button, Card,
-    ControlSize, SectionHeader, SelectOption, SettingRow, TabItem, Tabs,
+    checkbox, divider, empty_state, form_field, select_field_sized, toggle_switch, Badge, Button,
+    Card, ControlSize, ListRow, SectionHeader, SelectOption, SettingRow, TabItem, Tabs,
 };
 use gpui::{
-    div, px, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    div, px, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled,
 };
-use kreq_core::models::{ApiKeyLocation, AuthConfig, BodyConfig, BodyKind};
+use kreq_core::models::{ApiKeyLocation, AuthConfig, BodyConfig, BodyKind, RequestProtocol};
 
 pub fn render_request_panel(cx: &App) -> impl IntoElement {
     let c = Theme::active(cx).colors;
@@ -26,6 +26,15 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
             None,
         ));
     };
+
+    let protocol = tab.request.protocol;
+    let ws_connected = tab.ws_connected;
+    let mcp_discovery = tab.mcp_discovery.clone();
+    let mcp_selected_tool = tab.mcp_selected_tool;
+    let mcp_calling = tab.mcp_calling;
+    let mcp_result_tab = tab.mcp_result_tab;
+    let ws_message_input = ws.ws_message_input.clone();
+    let mcp_tool_args_editor = ws.mcp_tool_args_editor.clone();
 
     let active_sub = tab.active_req_tab;
     let params_count = tab
@@ -141,7 +150,7 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
             .min_h_0()
             .overflow_y_scroll()
             .p_3()
-            .child(headers_table),
+            .child(headers_table.clone()),
         RequestSubTab::Auth => {
             let ws_auth = ws_ent.clone();
             let auth_options = vec![
@@ -676,6 +685,422 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
                 )
         }
     };
+
+    if protocol == RequestProtocol::WebSocket {
+        let ws_send_msg = ws_ent.clone();
+        let ws_msg_tab = ws_ent.clone();
+        let ws_hdr_tab = ws_ent.clone();
+        let ws_auth_tab = ws_ent.clone();
+        let sub = if matches!(
+            active_sub,
+            RequestSubTab::Headers | RequestSubTab::Auth | RequestSubTab::Body
+        ) {
+            active_sub
+        } else {
+            RequestSubTab::Body
+        };
+        let content = match sub {
+            RequestSubTab::Headers => div()
+                .id("ws-headers-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_3()
+                .child(headers_table)
+                .into_any_element(),
+            RequestSubTab::Auth => body_content.into_any_element(),
+            _ => div()
+                .flex_1()
+                .min_h_0()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c.text_muted)
+                                .child("Send WebSocket Message"),
+                        )
+                        .child(if ws_connected {
+                            Badge::new("Connected").xs().success()
+                        } else {
+                            Badge::new("Disconnected").xs()
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(ws_message_input))
+                        .child(
+                            Button::new("ws-panel-send", "Send")
+                                .sm()
+                                .primary()
+                                .icon("zap")
+                                .on_click(move |_, cx| {
+                                    ws_send_msg.update(cx, |w, cx| w.send_ws_message(cx));
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(c.text_dim)
+                        .child("Click Connect in the URL bar first, then send messages here (or press Enter). Headers and Auth tabs support {{var}} from your active Environment."),
+                )
+                .into_any_element(),
+        };
+
+        return div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(c.bg_primary)
+            .child(
+                div()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(c.border_subtle)
+                    .child(
+                        Tabs::underline()
+                            .size(ControlSize::Sm)
+                            .item(
+                                TabItem::new("ws-sub-msg", "Message")
+                                    .active(sub == RequestSubTab::Body)
+                                    .on_click(move |_, cx| {
+                                        ws_msg_tab.update(cx, |w, cx| {
+                                            w.set_req_subtab(RequestSubTab::Body, cx)
+                                        });
+                                    }),
+                            )
+                            .item(
+                                TabItem::new("ws-sub-hdr", "Headers")
+                                    .active(sub == RequestSubTab::Headers)
+                                    .on_click(move |_, cx| {
+                                        ws_hdr_tab.update(cx, |w, cx| {
+                                            w.set_req_subtab(RequestSubTab::Headers, cx)
+                                        });
+                                    }),
+                            )
+                            .item(
+                                TabItem::new("ws-sub-auth", "Auth")
+                                    .active(sub == RequestSubTab::Auth)
+                                    .on_click(move |_, cx| {
+                                        ws_auth_tab.update(cx, |w, cx| {
+                                            w.set_req_subtab(RequestSubTab::Auth, cx)
+                                        });
+                                    }),
+                            ),
+                    ),
+            )
+            .child(content);
+    }
+
+    if protocol == RequestProtocol::Mcp {
+        let ws_disc_tab = ws_ent.clone();
+        let ws_auth_tab = ws_ent.clone();
+        let sub = if active_sub == RequestSubTab::Auth {
+            RequestSubTab::Auth
+        } else {
+            RequestSubTab::Body
+        };
+
+        let content = if sub == RequestSubTab::Auth {
+            body_content.into_any_element()
+        } else if let Some(disc) = mcp_discovery {
+            let ws_t = ws_ent.clone();
+            let ws_r = ws_ent.clone();
+            let ws_p = ws_ent.clone();
+            let ws_call = ws_ent.clone();
+            let tools = disc.tools;
+            let resources = disc.resources;
+            let prompts = disc.prompts;
+
+            let inner = match mcp_result_tab {
+                McpResultTab::Tools => {
+                    if tools.is_empty() {
+                        div()
+                            .flex_1()
+                            .child(empty_state(
+                                "wrench",
+                                "No tools reported",
+                                "This MCP server did not expose any tools.",
+                                None,
+                            ))
+                            .into_any_element()
+                    } else {
+                        let active_tool = mcp_selected_tool.and_then(|i| tools.get(i)).cloned();
+                        let list = div()
+                            .id("mcp-panel-tools-scroll")
+                            .w(px(230.0))
+                            .flex_shrink_0()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .border_r_1()
+                            .border_color(c.border_subtle)
+                            .p_1p5()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .children(tools.into_iter().enumerate().map(|(idx, t)| {
+                                let is_sel = mcp_selected_tool == Some(idx);
+                                let ws_sel = ws_ent.clone();
+                                ListRow::new(SharedString::from(format!("mcp-t-{idx}")))
+                                    .selected(is_sel)
+                                    .compact()
+                                    .leading(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(c.text_primary)
+                                                    .truncate()
+                                                    .child(t.name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(c.text_dim)
+                                                    .truncate()
+                                                    .child(t.description),
+                                            ),
+                                    )
+                                    .on_click(move |_, cx| {
+                                        ws_sel.update(cx, |w, cx| w.select_mcp_tool(idx, cx));
+                                    })
+                            }));
+
+                        let detail = div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(c.text_primary)
+                                                    .child(
+                                                        active_tool
+                                                            .as_ref()
+                                                            .map(|t| t.name.clone())
+                                                            .unwrap_or_else(|| "Select a tool".to_string()),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(c.text_dim)
+                                                    .truncate()
+                                                    .child(
+                                                        active_tool
+                                                            .as_ref()
+                                                            .map(|t| t.description.clone())
+                                                            .unwrap_or_default(),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new(
+                                            "mcp-panel-call",
+                                            if mcp_calling { "Calling..." } else { "Call Tool" },
+                                        )
+                                        .sm()
+                                        .primary()
+                                        .icon("play")
+                                        .on_click(move |_, cx| {
+                                            ws_call
+                                                .update(cx, |w, cx| w.call_active_mcp_tool(cx));
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(c.border_subtle)
+                                    .overflow_hidden()
+                                    .child(mcp_tool_args_editor),
+                            );
+
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_row()
+                            .child(list)
+                            .child(detail)
+                            .into_any_element()
+                    }
+                }
+                McpResultTab::Resources => div()
+                    .id("mcp-panel-res-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .children(resources.into_iter().map(|r| {
+                        Card::new()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c.text_primary)
+                                    .child(r.name),
+                            )
+                            .child(div().text_xs().text_color(c.text_dim).child(r.uri))
+                    }))
+                    .into_any_element(),
+                McpResultTab::Prompts => div()
+                    .id("mcp-panel-prompts-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .children(prompts.into_iter().map(|p| {
+                        Card::new()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c.text_primary)
+                                    .child(p.name),
+                            )
+                            .child(div().text_xs().text_color(c.text_dim).child(p.description))
+                    }))
+                    .into_any_element(),
+            };
+
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(c.border_subtle)
+                        .child(
+                            Tabs::new()
+                                .item(
+                                    TabItem::new("mcp-rt-tools", "Tools")
+                                        .active(mcp_result_tab == McpResultTab::Tools)
+                                        .on_click(move |_, cx| {
+                                            ws_t.update(cx, |w, cx| {
+                                                w.set_mcp_result_tab(McpResultTab::Tools, cx)
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    TabItem::new("mcp-rt-res", "Resources")
+                                        .active(mcp_result_tab == McpResultTab::Resources)
+                                        .on_click(move |_, cx| {
+                                            ws_r.update(cx, |w, cx| {
+                                                w.set_mcp_result_tab(McpResultTab::Resources, cx)
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    TabItem::new("mcp-rt-prompts", "Prompts")
+                                        .active(mcp_result_tab == McpResultTab::Prompts)
+                                        .on_click(move |_, cx| {
+                                            ws_p.update(cx, |w, cx| {
+                                                w.set_mcp_result_tab(McpResultTab::Prompts, cx)
+                                            });
+                                        }),
+                                ),
+                        ),
+                )
+                .child(inner)
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(empty_state(
+                    "plug",
+                    "Not connected to MCP server",
+                    "Enter an HTTP MCP URL or Stdio command above and click Discover. Auth tab supports {{var}} Bearer tokens.",
+                    None,
+                ))
+                .into_any_element()
+        };
+
+        return div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(c.bg_primary)
+            .child(
+                div()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(c.border_subtle)
+                    .child(
+                        Tabs::underline()
+                            .size(ControlSize::Sm)
+                            .item(
+                                TabItem::new("mcp-sub-disc", "Discover & Call")
+                                    .active(sub == RequestSubTab::Body)
+                                    .on_click(move |_, cx| {
+                                        ws_disc_tab.update(cx, |w, cx| {
+                                            w.set_req_subtab(RequestSubTab::Body, cx)
+                                        });
+                                    }),
+                            )
+                            .item(
+                                TabItem::new("mcp-sub-auth", "Auth")
+                                    .active(sub == RequestSubTab::Auth)
+                                    .on_click(move |_, cx| {
+                                        ws_auth_tab.update(cx, |w, cx| {
+                                            w.set_req_subtab(RequestSubTab::Auth, cx)
+                                        });
+                                    }),
+                            ),
+                    ),
+            )
+            .child(content);
+    }
 
     div()
         .flex_1()
