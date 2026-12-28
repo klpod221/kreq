@@ -238,6 +238,36 @@ pub fn generate_curl(req: &RequestData, vars: &HashMap<String, String>) -> Strin
                 ));
             }
         }
+        BodyConfig::Multipart { fields } => {
+            for f in fields.iter().filter(|f| f.enabled && !f.key.trim().is_empty()) {
+                let k = resolve_template(f.key.trim(), vars);
+                let v = resolve_template(&f.value, vars);
+                let arg = if f.is_file {
+                    format!("{k}=@{v}")
+                } else {
+                    format!("{k}={v}")
+                };
+                parts.push(format!("-F '{}'", shell_escape_single(&arg)));
+            }
+        }
+        BodyConfig::Binary { path } => {
+            let p = resolve_template(path.trim(), vars);
+            if !p.is_empty() {
+                parts.push(format!("--data-binary '@{}'", shell_escape_single(&p)));
+            }
+        }
+        BodyConfig::GraphQl { query, variables } => {
+            let q = resolve_template(query, vars);
+            let v_str = resolve_template(variables.trim(), vars);
+            let vars_val = if v_str.is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_str(&v_str).unwrap_or_else(|_| serde_json::json!({}))
+            };
+            let payload = serde_json::json!({ "query": q, "variables": vars_val }).to_string();
+            parts.push("-H 'Content-Type: application/json'".to_string());
+            parts.push(format!("-d '{}'", shell_escape_single(&payload)));
+        }
     }
 
     parts.join(" \\\n  ")

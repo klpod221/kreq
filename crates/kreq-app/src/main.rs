@@ -101,11 +101,13 @@ fn main() {
                 history,
             )
         });
+        let store_for_upd = store.clone();
         cx.set_global(AppStoreHandle(store));
 
         let ws = cx.new(WorkspaceStore::new);
         cx.set_global(WorkspaceStoreHandle(ws));
 
         open_main_window(cx);
+        store_for_upd.update(cx, |s, cx| s.check_for_updates(true, cx));
     });
 }

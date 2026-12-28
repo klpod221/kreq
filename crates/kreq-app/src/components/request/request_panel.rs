@@ -4,10 +4,12 @@
 use crate::state::{workspace_store, RequestSubTab};
 use crate::theme::Theme;
 use crate::ui::{
-    empty_state, form_field, select_field_sized, Button, ControlSize, SelectOption, TabItem, Tabs,
+    checkbox, divider, empty_state, form_field, select_field_sized, toggle_switch, Button, Card,
+    ControlSize, SectionHeader, SelectOption, SettingRow, TabItem, Tabs,
 };
 use gpui::{
-    div, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    div, px, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled,
 };
 use kreq_core::models::{ApiKeyLocation, AuthConfig, BodyConfig, BodyKind};
 
@@ -26,8 +28,18 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
     };
 
     let active_sub = tab.active_req_tab;
-    let params_count = tab.request.params.iter().filter(|r| r.enabled && !r.key.is_empty()).count();
-    let headers_count = tab.request.headers.iter().filter(|r| r.enabled && !r.key.is_empty()).count();
+    let params_count = tab
+        .request
+        .params
+        .iter()
+        .filter(|r| r.enabled && !r.key.is_empty())
+        .count();
+    let headers_count = tab
+        .request
+        .headers
+        .iter()
+        .filter(|r| r.enabled && !r.key.is_empty())
+        .count();
     let auth_kind = match &tab.request.auth {
         AuthConfig::None => "none",
         AuthConfig::Bearer { .. } => "bearer",
@@ -42,12 +54,17 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
         } => "api_key_query",
     };
     let body_kind = tab.request.body.kind();
+    let req_settings = tab.request.settings.clone();
 
     let params_table = ws.params_table.clone();
     let headers_table = ws.headers_table.clone();
     let body_form_table = ws.body_form_table.clone();
     let body_editor = ws.body_editor.clone();
+    let graphql_vars_editor = ws.graphql_vars_editor.clone();
     let raw_ct_input = ws.raw_ct_input.clone();
+    let binary_path_input = ws.binary_path_input.clone();
+    let req_timeout_input = ws.req_timeout_input.clone();
+    let req_proxy_input = ws.req_proxy_input.clone();
     let bearer_input = ws.bearer_input.clone();
     let basic_user_input = ws.basic_user_input.clone();
     let basic_pass_input = ws.basic_pass_input.clone();
@@ -58,6 +75,7 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
     let ws_h = ws_ent.clone();
     let ws_a = ws_ent.clone();
     let ws_b = ws_ent.clone();
+    let ws_s = ws_ent.clone();
 
     let mut params_tab = TabItem::new("req-sub-params", "Params")
         .active(active_sub == RequestSubTab::Params)
@@ -87,6 +105,12 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
         .active(active_sub == RequestSubTab::Body)
         .on_click(move |_, cx| {
             ws_b.update(cx, |w, cx| w.set_req_subtab(RequestSubTab::Body, cx));
+        });
+
+    let settings_tab = TabItem::new("req-sub-settings", "Settings")
+        .active(active_sub == RequestSubTab::Settings)
+        .on_click(move |_, cx| {
+            ws_s.update(cx, |w, cx| w.set_req_subtab(RequestSubTab::Settings, cx));
         });
 
     let body_content = match active_sub {
@@ -163,6 +187,9 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
                 SelectOption::new(BodyKind::Json.as_str(), "JSON"),
                 SelectOption::new(BodyKind::Raw.as_str(), "Raw"),
                 SelectOption::new(BodyKind::FormUrlEncoded.as_str(), "Form URL-Encoded"),
+                SelectOption::new(BodyKind::Multipart.as_str(), "Multipart Form-Data"),
+                SelectOption::new(BodyKind::Binary.as_str(), "Binary File"),
+                SelectOption::new(BodyKind::GraphQl.as_str(), "GraphQL"),
             ];
 
             let mut toolbar = div()
@@ -175,7 +202,7 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
                 .justify_between()
                 .gap_2()
                 .child(
-                    div().w(px_val(180.0)).child(select_field_sized(
+                    div().w(px(200.0)).child(select_field_sized(
                         "body-kind-select",
                         kind_options,
                         Some(body_kind.as_str().to_string()),
@@ -199,33 +226,253 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
                         }),
                 );
             } else if matches!(tab.request.body, BodyConfig::Raw { .. }) {
-                toolbar = toolbar.child(div().w(px_val(180.0)).child(raw_ct_input));
+                toolbar = toolbar.child(div().w(px(180.0)).child(raw_ct_input));
+            } else if matches!(tab.request.body, BodyConfig::Multipart { .. }) {
+                let ws_add_txt = ws_ent.clone();
+                let ws_add_file = ws_ent.clone();
+                toolbar = toolbar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            Button::new("mp-add-text", "Add Field")
+                                .xs()
+                                .icon("plus")
+                                .on_click(move |_, cx| {
+                                    ws_add_txt.update(cx, |w, cx| {
+                                        w.add_multipart_field(
+                                            false,
+                                            "field".to_string(),
+                                            "value".to_string(),
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("mp-add-file", "Add File")
+                                .xs()
+                                .icon("upload")
+                                .on_click(move |_, cx| {
+                                    if let Some(path) = rfd::FileDialog::new().pick_file() {
+                                        let key = "file".to_string();
+                                        let path_str = path.to_string_lossy().to_string();
+                                        ws_add_file.update(cx, |w, cx| {
+                                            w.add_multipart_field(true, key, path_str, cx);
+                                        });
+                                    }
+                                }),
+                        ),
+                );
             }
 
-            let inner = match body_kind {
-                BodyKind::None => div()
+            let inner = match &tab.request.body {
+                BodyConfig::None => div()
                     .flex_1()
                     .child(empty_state(
                         "file-text",
                         "No request body",
-                        "Choose JSON, Raw, or Form URL-Encoded above to send a payload.",
+                        "Choose JSON, Raw, Form, Multipart, Binary, or GraphQL above.",
                         None,
                     ))
                     .into_any_element(),
-                BodyKind::Json | BodyKind::Raw => div()
+                BodyConfig::Json { .. } | BodyConfig::Raw { .. } => div()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
                     .child(body_editor)
                     .into_any_element(),
-                BodyKind::FormUrlEncoded => div()
+                BodyConfig::FormUrlEncoded { .. } => div()
                     .id("req-form-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_3()
                     .child(body_form_table)
+                    .into_any_element(),
+                BodyConfig::Multipart { fields } => {
+                    let fields = fields.clone();
+                    if fields.is_empty() {
+                        div()
+                            .flex_1()
+                            .child(empty_state(
+                                "upload",
+                                "No multipart fields",
+                                "Click Add Field or Add File above to build a multipart/form-data payload.",
+                                None,
+                            ))
+                            .into_any_element()
+                    } else {
+                        let ws_mp = ws_ent.clone();
+                        div()
+                            .id("req-mp-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p_3()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .children(fields.into_iter().enumerate().map(|(idx, f)| {
+                                let ws_t = ws_mp.clone();
+                                let ws_pick = ws_mp.clone();
+                                let ws_rm = ws_mp.clone();
+                                div()
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(c.border_subtle)
+                                    .bg(c.bg_secondary)
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(checkbox(
+                                        SharedString::from(format!("mp-chk-{idx}")),
+                                        "",
+                                        f.enabled,
+                                        move |_, cx| {
+                                            ws_t.update(cx, |w, cx| {
+                                                w.toggle_multipart_field(idx, cx);
+                                            });
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .w(px(120.0))
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(c.accent)
+                                            .child(f.key),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(c.text_secondary)
+                                            .child(f.value),
+                                    )
+                                    .child(if f.is_file {
+                                        Button::new(
+                                            SharedString::from(format!("mp-pick-{idx}")),
+                                            "Change File",
+                                        )
+                                        .xs()
+                                        .icon("folder-open")
+                                        .on_click(move |_, cx| {
+                                            if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                                let s = p.to_string_lossy().to_string();
+                                                ws_pick.update(cx, |w, cx| {
+                                                    w.set_multipart_file_path(idx, s, cx);
+                                                });
+                                            }
+                                        })
+                                        .into_any_element()
+                                    } else {
+                                        div().text_xs().text_color(c.text_dim).child("text").into_any_element()
+                                    })
+                                    .child(
+                                        Button::icon_only(
+                                            SharedString::from(format!("mp-rm-{idx}")),
+                                            "trash-2",
+                                        )
+                                        .xs()
+                                        .danger()
+                                        .on_click(move |_, cx| {
+                                            ws_rm.update(cx, |w, cx| {
+                                                w.remove_multipart_field(idx, cx);
+                                            });
+                                        }),
+                                    )
+                            }))
+                            .into_any_element()
+                    }
+                }
+                BodyConfig::Binary { .. } => {
+                    let ws_bin = ws_ent.clone();
+                    div()
+                        .id("req-bin-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(form_field(
+                            "Binary File Path",
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().child(binary_path_input))
+                                .child(
+                                    Button::new("bin-pick-file", "Browse...")
+                                        .md()
+                                        .icon("folder-open")
+                                        .on_click(move |_, cx| {
+                                            if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                                let s = p.to_string_lossy().to_string();
+                                                ws_bin.update(cx, |w, cx| {
+                                                    w.set_binary_path(s, cx);
+                                                });
+                                            }
+                                        }),
+                                ),
+                        ))
+                        .child(
+                            div().text_xs().text_color(c.text_dim).child(
+                                "Sends raw file bytes with Content-Type: application/octet-stream unless overridden in Headers.",
+                            ),
+                        )
+                        .into_any_element()
+                }
+                BodyConfig::GraphQl { .. } => div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_1()
+                                    .text_xs()
+                                    .text_color(c.text_muted)
+                                    .border_b_1()
+                                    .border_color(c.border_subtle)
+                                    .child("Query"),
+                            )
+                            .child(body_editor),
+                    )
+                    .child(
+                        div()
+                            .h(px(140.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .border_t_1()
+                            .border_color(c.border_subtle)
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_1()
+                                    .text_xs()
+                                    .text_color(c.text_muted)
+                                    .border_b_1()
+                                    .border_color(c.border_subtle)
+                                    .child("Variables (JSON)"),
+                            )
+                            .child(graphql_vars_editor),
+                    )
                     .into_any_element(),
             };
 
@@ -237,6 +484,75 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
                 .flex_col()
                 .child(toolbar)
                 .child(inner)
+        }
+        RequestSubTab::Settings => {
+            let ws_redir = ws_ent.clone();
+            let ws_ssl = ws_ent.clone();
+            let ws_ck = ws_ent.clone();
+            div()
+                .id("req-settings-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    SectionHeader::new("Request Options")
+                        .icon("settings")
+                        .description("Per-request overrides for timeout, proxy, TLS, and cookies."),
+                )
+                .child(
+                    Card::new()
+                        .child(
+                            SettingRow::new("Timeout (ms)")
+                                .description("Minimum 1000ms.")
+                                .control(div().w(px(120.0)).child(req_timeout_input)),
+                        )
+                        .child(divider(cx))
+                        .child(
+                            SettingRow::new("Proxy URL Override")
+                                .description("Overrides the global proxy from Settings.")
+                                .control(div().w(px(260.0)).child(req_proxy_input)),
+                        )
+                        .child(divider(cx))
+                        .child(
+                            SettingRow::new("Follow Redirects")
+                                .description("Follow up to 10 HTTP redirects.")
+                                .control(toggle_switch(
+                                    "req-opt-redirects",
+                                    req_settings.follow_redirects,
+                                    move |_, cx| {
+                                        ws_redir.update(cx, |w, cx| w.toggle_req_redirects(cx));
+                                    },
+                                )),
+                        )
+                        .child(divider(cx))
+                        .child(
+                            SettingRow::new("Verify SSL Certificates")
+                                .description("Disable only for local self-signed dev servers.")
+                                .control(toggle_switch(
+                                    "req-opt-ssl",
+                                    req_settings.verify_ssl,
+                                    move |_, cx| {
+                                        ws_ssl.update(cx, |w, cx| w.toggle_req_verify_ssl(cx));
+                                    },
+                                )),
+                        )
+                        .child(divider(cx))
+                        .child(
+                            SettingRow::new("Use Session Cookie Jar")
+                                .description("Send and store cookies across requests.")
+                                .control(toggle_switch(
+                                    "req-opt-cookies",
+                                    req_settings.use_cookie_jar,
+                                    move |_, cx| {
+                                        ws_ck.update(cx, |w, cx| w.toggle_req_cookie_jar(cx));
+                                    },
+                                )),
+                        ),
+                )
         }
     };
 
@@ -258,12 +574,9 @@ pub fn render_request_panel(cx: &App) -> impl IntoElement {
                         .item(params_tab)
                         .item(headers_tab)
                         .item(auth_tab)
-                        .item(body_tab),
+                        .item(body_tab)
+                        .item(settings_tab),
                 ),
         )
         .child(body_content)
-}
-
-fn px_val(v: f32) -> gpui::Pixels {
-    gpui::px(v)
 }

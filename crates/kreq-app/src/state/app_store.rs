@@ -21,7 +21,7 @@ pub enum SidebarTab {
     History,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveModal {
     None,
     Environments,
@@ -29,6 +29,7 @@ pub enum ActiveModal {
     CodeGen,
     Settings,
     CommandPalette,
+    ConfirmCloseTab(String),
 }
 
 #[derive(Clone)]
@@ -56,6 +57,9 @@ pub struct AppStore {
     pub environments: Vec<Environment>,
     pub active_env_id: Option<String>,
     pub history: Vec<HistoryEntry>,
+    pub cookie_jar: kreq_core::CookieJar,
+    pub latest_update: Option<klpod221_core::UpdateInfo>,
+    pub checking_update: bool,
     pub toasts: Vec<ToastMessage>,
     next_toast_id: u64,
 }
@@ -90,6 +94,9 @@ impl AppStore {
             environments,
             active_env_id,
             history,
+            cookie_jar: kreq_core::new_cookie_jar(),
+            latest_update: None,
+            checking_update: false,
             toasts: Vec::new(),
             next_toast_id: 1,
         }
@@ -581,5 +588,59 @@ impl AppStore {
             let _ = db.clear_history().await;
         });
         self.push_toast(ToastKind::Info, "History cleared", cx);
+    }
+
+    pub fn clear_cookie_jar(&mut self, cx: &mut Context<Self>) {
+        self.cookie_jar = kreq_core::new_cookie_jar();
+        self.push_toast(ToastKind::Info, "Session cookies cleared", cx);
+    }
+
+    pub fn check_for_updates(&mut self, silent: bool, cx: &mut Context<Self>) {
+        if self.checking_update {
+            return;
+        }
+        self.checking_update = true;
+        cx.notify();
+        self.rt.spawn_to_gpui(
+            cx,
+            async move {
+                klpod221_core::check_github_latest("klpod221/kreq", env!("CARGO_PKG_VERSION")).await
+            },
+            move |this, res, cx| {
+                this.checking_update = false;
+                match res {
+                    Ok(info) => {
+                        let available = info.available;
+                        let latest = info.latest_version.clone();
+                        this.latest_update = Some(info);
+                        if !silent {
+                            if available {
+                                this.push_toast(
+                                    ToastKind::Info,
+                                    format!("Update available: v{latest}"),
+                                    cx,
+                                );
+                            } else {
+                                this.push_toast(
+                                    ToastKind::Success,
+                                    "You are on the latest version",
+                                    cx,
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if !silent {
+                            this.push_toast(
+                                ToastKind::Warning,
+                                format!("Update check failed: {e}"),
+                                cx,
+                            );
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 }

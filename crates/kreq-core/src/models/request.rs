@@ -141,6 +141,39 @@ pub enum AuthConfig {
     },
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultipartField {
+    pub enabled: bool,
+    pub key: String,
+    pub value: String,
+    #[serde(default)]
+    pub is_file: bool,
+}
+
+impl MultipartField {
+    pub fn text(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            enabled: true,
+            key: key.into(),
+            value: value.into(),
+            is_file: false,
+        }
+    }
+
+    pub fn file(key: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            enabled: true,
+            key: key.into(),
+            value: path.into(),
+            is_file: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BodyKind {
@@ -149,6 +182,9 @@ pub enum BodyKind {
     Json,
     Raw,
     FormUrlEncoded,
+    Multipart,
+    Binary,
+    GraphQl,
 }
 
 impl BodyKind {
@@ -158,6 +194,9 @@ impl BodyKind {
             Self::Json => "json",
             Self::Raw => "raw",
             Self::FormUrlEncoded => "form_urlencoded",
+            Self::Multipart => "multipart",
+            Self::Binary => "binary",
+            Self::GraphQl => "graphql",
         }
     }
 
@@ -166,6 +205,9 @@ impl BodyKind {
             "json" => Self::Json,
             "raw" => Self::Raw,
             "form_urlencoded" => Self::FormUrlEncoded,
+            "multipart" => Self::Multipart,
+            "binary" => Self::Binary,
+            "graphql" => Self::GraphQl,
             _ => Self::None,
         }
     }
@@ -186,6 +228,17 @@ pub enum BodyConfig {
     FormUrlEncoded {
         fields: Vec<KeyValueRow>,
     },
+    Multipart {
+        fields: Vec<MultipartField>,
+    },
+    Binary {
+        path: String,
+    },
+    GraphQl {
+        query: String,
+        #[serde(default)]
+        variables: String,
+    },
 }
 
 impl BodyConfig {
@@ -195,6 +248,9 @@ impl BodyConfig {
             Self::Json { .. } => BodyKind::Json,
             Self::Raw { .. } => BodyKind::Raw,
             Self::FormUrlEncoded { .. } => BodyKind::FormUrlEncoded,
+            Self::Multipart { .. } => BodyKind::Multipart,
+            Self::Binary { .. } => BodyKind::Binary,
+            Self::GraphQl { .. } => BodyKind::GraphQl,
         }
     }
 }
@@ -204,6 +260,10 @@ pub struct RequestSettings {
     pub timeout_ms: u64,
     pub follow_redirects: bool,
     pub verify_ssl: bool,
+    #[serde(default = "default_true")]
+    pub use_cookie_jar: bool,
+    #[serde(default)]
+    pub proxy_url: Option<String>,
 }
 
 impl Default for RequestSettings {
@@ -212,6 +272,8 @@ impl Default for RequestSettings {
             timeout_ms: 30_000,
             follow_redirects: true,
             verify_ssl: true,
+            use_cookie_jar: true,
+            proxy_url: None,
         }
     }
 }

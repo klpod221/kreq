@@ -1,15 +1,29 @@
 // Copyright (C) 2026 Bùi Thanh Xuân (klpod221)
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::models::{ApiKeyLocation, AuthConfig, BodyConfig, HttpMethod, HttpResponse, RequestData};
+use crate::models::{
+    parse_set_cookie_header, ApiKeyLocation, AuthConfig, BodyConfig, HttpMethod, HttpResponse,
+    RequestData,
+};
 use crate::variables::resolve_template;
 use base64::Engine;
+use reqwest::cookie::Jar;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
-use reqwest::{Client, Method, Url};
+use reqwest::{multipart, Client, Method, Proxy, Url};
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
+
+/// Shared session cookie jar backed by `reqwest::cookie::Jar`.
+pub type CookieJar = Arc<Jar>;
+
+/// Creates a new empty session cookie jar.
+pub fn new_cookie_jar() -> CookieJar {
+    Arc::new(Jar::default())
+}
 
 #[derive(Debug, Error)]
 pub enum HttpError {
@@ -55,11 +69,23 @@ fn map_method(method: HttpMethod) -> Method {
     }
 }
 
-/// Executes an HTTP request with `{{var}}` resolution, auth, body, timing, and cancellation.
+/// Executes an HTTP request with default options (no shared cookie jar, no global proxy).
 pub async fn send_request(
     req: &RequestData,
     vars: &HashMap<String, String>,
     cancel: CancellationToken,
+) -> Result<HttpResponse, HttpError> {
+    send_request_with_options(req, vars, cancel, None, None).await
+}
+
+/// Executes an HTTP request with `{{var}}` resolution, auth, body, optional session cookie jar,
+/// optional proxy, timing, and cancellation.
+pub async fn send_request_with_options(
+    req: &RequestData,
+    vars: &HashMap<String, String>,
+    cancel: CancellationToken,
+    cookie_jar: Option<CookieJar>,
+    global_proxy: Option<&str>,
 ) -> Result<HttpResponse, HttpError> {
     let resolved_url = normalize_url(&resolve_template(&req.url, vars));
     if resolved_url.is_empty() {
@@ -128,8 +154,9 @@ pub async fn send_request(
             let k = resolve_template(key.trim(), vars);
             let v = resolve_template(value, vars);
             if !k.is_empty() {
-                let name = HeaderName::from_bytes(k.as_bytes())
-                    .map_err(|e| HttpError::BuildError(format!("Invalid API key header '{k}': {e}")))?;
+                let name = HeaderName::from_bytes(k.as_bytes()).map_err(|e| {
+                    HttpError::BuildError(format!("Invalid API key header '{k}': {e}"))
+                })?;
                 let val = HeaderValue::from_str(&v)
                     .map_err(|e| HttpError::BuildError(format!("Invalid API key value: {e}")))?;
                 header_map.insert(name, val);
@@ -148,10 +175,32 @@ pub async fn send_request(
         reqwest::redirect::Policy::none()
     };
 
-    let client = Client::builder()
+    let mut client_builder = Client::builder()
         .timeout(Duration::from_millis(req.settings.timeout_ms.max(1000)))
         .redirect(redirect_policy)
-        .danger_accept_invalid_certs(!req.settings.verify_ssl)
+        .danger_accept_invalid_certs(!req.settings.verify_ssl);
+
+    if req.settings.use_cookie_jar {
+        if let Some(jar) = cookie_jar {
+            client_builder = client_builder.cookie_provider(jar);
+        }
+    }
+
+    let effective_proxy = req
+        .settings
+        .proxy_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| global_proxy.map(str::trim).filter(|s| !s.is_empty()));
+    if let Some(proxy_raw) = effective_proxy {
+        let proxy_url = resolve_template(proxy_raw, vars);
+        let proxy = Proxy::all(&proxy_url)
+            .map_err(|e| HttpError::BuildError(format!("Invalid proxy '{proxy_url}': {e}")))?;
+        client_builder = client_builder.proxy(proxy);
+    }
+
+    let client = client_builder
         .build()
         .map_err(|e| HttpError::BuildError(e.to_string()))?;
 
@@ -163,10 +212,7 @@ pub async fn send_request(
         BodyConfig::Json { content } => {
             let body = resolve_template(content, vars);
             if !header_map.contains_key(CONTENT_TYPE) {
-                header_map.insert(
-                    CONTENT_TYPE,
-                    HeaderValue::from_static("application/json"),
-                );
+                header_map.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             }
             builder = builder.body(body);
         }
@@ -196,6 +242,69 @@ pub async fn send_request(
                 .collect();
             builder = builder.form(&pairs);
         }
+        BodyConfig::Multipart { fields } => {
+            let mut form = multipart::Form::new();
+            for f in fields.iter().filter(|f| f.enabled && !f.key.trim().is_empty()) {
+                let key = resolve_template(f.key.trim(), vars);
+                let value = resolve_template(&f.value, vars);
+                if f.is_file {
+                    let path = Path::new(&value);
+                    let bytes = tokio::fs::read(path).await.map_err(|e| {
+                        HttpError::BuildError(format!("Failed to read file '{value}': {e}"))
+                    })?;
+                    let filename = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("upload.bin")
+                        .to_string();
+                    let part = multipart::Part::bytes(bytes).file_name(filename);
+                    form = form.part(key, part);
+                } else {
+                    form = form.text(key, value);
+                }
+            }
+            // Let reqwest set Content-Type with multipart boundary.
+            header_map.remove(CONTENT_TYPE);
+            builder = builder.multipart(form);
+        }
+        BodyConfig::Binary { path } => {
+            let resolved_path = resolve_template(path.trim(), vars);
+            if resolved_path.is_empty() {
+                return Err(HttpError::BuildError(
+                    "Binary body file path is empty".to_string(),
+                ));
+            }
+            let bytes = tokio::fs::read(&resolved_path).await.map_err(|e| {
+                HttpError::BuildError(format!("Failed to read file '{resolved_path}': {e}"))
+            })?;
+            if !header_map.contains_key(CONTENT_TYPE) {
+                header_map.insert(
+                    CONTENT_TYPE,
+                    HeaderValue::from_static("application/octet-stream"),
+                );
+            }
+            builder = builder.body(bytes);
+        }
+        BodyConfig::GraphQl { query, variables } => {
+            let q = resolve_template(query, vars);
+            let v_raw = resolve_template(variables.trim(), vars);
+            let vars_val = if v_raw.is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_str::<serde_json::Value>(&v_raw).map_err(|e| {
+                    HttpError::BuildError(format!("Invalid GraphQL variables JSON: {e}"))
+                })?
+            };
+            let payload = serde_json::json!({
+                "query": q,
+                "variables": vars_val,
+            })
+            .to_string();
+            if !header_map.contains_key(CONTENT_TYPE) {
+                header_map.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            }
+            builder = builder.body(payload);
+        }
     }
 
     builder = builder.headers(header_map);
@@ -217,12 +326,18 @@ pub async fn send_request(
     let status_text = status.canonical_reason().unwrap_or("").to_string();
 
     let mut resp_headers = Vec::new();
+    let mut cookies = Vec::new();
     let mut content_type = None;
     for (name, value) in response.headers() {
         let k = name.to_string();
         let v = value.to_str().unwrap_or("<binary>").to_string();
         if k.eq_ignore_ascii_case("content-type") && content_type.is_none() {
             content_type = Some(v.clone());
+        }
+        if k.eq_ignore_ascii_case("set-cookie") {
+            if let Some(cookie) = parse_set_cookie_header(&v) {
+                cookies.push(cookie);
+            }
         }
         resp_headers.push((k, v));
     }
@@ -238,6 +353,7 @@ pub async fn send_request(
         status: status_code,
         status_text,
         headers: resp_headers,
+        cookies,
         body_bytes,
         content_type,
         elapsed_ms,
@@ -248,7 +364,7 @@ pub async fn send_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::KeyValueRow;
+    use crate::models::{KeyValueRow, MultipartField};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -263,12 +379,14 @@ mod tests {
             let n = socket.read(&mut buf).await.unwrap();
             let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
             assert!(req_text.starts_with("POST /items HTTP/1.1"));
-            assert!(req_text.to_ascii_lowercase().contains("authorization: bearer secret-token"));
+            assert!(req_text
+                .to_ascii_lowercase()
+                .contains("authorization: bearer secret-token"));
             assert!(req_text.contains(r#"{"name":"kreq"}"#));
 
             let body = r#"{"ok":true}"#;
             let resp = format!(
-                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nSet-Cookie: sid=xyz; HttpOnly\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             );
@@ -296,8 +414,72 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status, 201);
+        assert_eq!(resp.cookies.len(), 1);
+        assert_eq!(resp.cookies[0].name, "sid");
+        assert!(resp.cookies[0].http_only);
         assert_eq!(resp.detected_filename(), "response.json");
         assert!(resp.pretty_body().contains("\"ok\": true"));
+
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sends_multipart_and_graphql_requests() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Request 1: multipart
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = s1.read(&mut buf).await.unwrap();
+            let r1 = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(r1.to_ascii_lowercase().contains("multipart/form-data"));
+            assert!(r1.contains("hello-mp"));
+            let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+            s1.write_all(resp.as_bytes()).await.unwrap();
+
+            // Request 2: GraphQL
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let n2 = s2.read(&mut buf).await.unwrap();
+            let r2 = String::from_utf8_lossy(&buf[..n2]).to_string();
+            assert!(r2.contains("\"query\":\"query { ping }\""));
+            assert!(r2.contains("\"variables\":{\"id\":7}"));
+            s2.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let mp_req = RequestData {
+            method: HttpMethod::Post,
+            url: format!("http://{addr}/upload"),
+            params: vec![],
+            headers: vec![],
+            auth: AuthConfig::None,
+            body: BodyConfig::Multipart {
+                fields: vec![MultipartField::text("note", "hello-mp")],
+            },
+            settings: Default::default(),
+        };
+        let r1 = send_request(&mp_req, &HashMap::new(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(r1.status, 200);
+
+        let gql_req = RequestData {
+            method: HttpMethod::Post,
+            url: format!("http://{addr}/graphql"),
+            params: vec![],
+            headers: vec![],
+            auth: AuthConfig::None,
+            body: BodyConfig::GraphQl {
+                query: "query { ping }".to_string(),
+                variables: r#"{"id":7}"#.to_string(),
+            },
+            settings: Default::default(),
+        };
+        let r2 = send_request(&gql_req, &HashMap::new(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(r2.status, 200);
 
         server.await.unwrap();
     }

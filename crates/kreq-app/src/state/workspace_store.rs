@@ -1,14 +1,14 @@
 // Copyright (C) 2026 Bùi Thanh Xuân (klpod221)
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::state::app_store;
+use crate::state::{app_store, ActiveModal};
 use crate::ui::{CodeEditor, KeyValueEntry, KeyValueTable, TextInput, TextInputAction, ToastKind};
 use chrono::Utc;
 use gpui::{App, AppContext, Context, Entity, Global};
-use kreq_core::http::send_request;
+use kreq_core::http::send_request_with_options;
 use kreq_core::models::{
     AuthConfig, BodyConfig, BodyKind, HistoryEntry, HttpMethod, HttpResponse, KeyValueRow,
-    RequestData, SavedRequest,
+    MultipartField, RequestData, SavedRequest,
 };
 use kreq_core::variables::{apply_query_params, parse_query_params};
 use std::sync::Arc;
@@ -21,12 +21,14 @@ pub enum RequestSubTab {
     Headers,
     Auth,
     Body,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResponseSubTab {
     Body,
     Headers,
+    Cookies,
 }
 
 #[derive(Clone)]
@@ -102,6 +104,7 @@ pub struct WorkspaceStore {
     pub headers_table: Entity<KeyValueTable>,
     pub body_form_table: Entity<KeyValueTable>,
     pub body_editor: Entity<CodeEditor>,
+    pub graphql_vars_editor: Entity<CodeEditor>,
     pub response_editor: Entity<CodeEditor>,
     pub bearer_input: Entity<TextInput>,
     pub basic_user_input: Entity<TextInput>,
@@ -109,6 +112,11 @@ pub struct WorkspaceStore {
     pub api_key_name_input: Entity<TextInput>,
     pub api_key_value_input: Entity<TextInput>,
     pub raw_ct_input: Entity<TextInput>,
+    pub binary_path_input: Entity<TextInput>,
+    pub req_timeout_input: Entity<TextInput>,
+    pub req_proxy_input: Entity<TextInput>,
+    pub resp_search_input: Entity<TextInput>,
+    pub resp_search_open: bool,
     syncing: bool,
 }
 
@@ -179,6 +187,7 @@ impl WorkspaceStore {
         });
 
         let body_editor = cx.new(|cx| CodeEditor::new("", "body.json", cx));
+        let graphql_vars_editor = cx.new(|cx| CodeEditor::new("{}", "vars.json", cx));
         let response_editor = cx.new(|cx| CodeEditor::new("", "response.json", cx).read_only(true));
 
         let ws_b = cx.entity().clone();
@@ -238,6 +247,51 @@ impl WorkspaceStore {
             input
         });
 
+        let ws_bp = cx.entity().clone();
+        let binary_path_input = cx.new(|cx| {
+            TextInput::new("/path/to/file.bin", cx).with_on_event(move |action, _, cx| {
+                if matches!(action, TextInputAction::Changed) {
+                    ws_bp.update(cx, |this, cx| this.on_binary_path_changed(cx));
+                }
+            })
+        });
+
+        let ws_to = cx.entity().clone();
+        let req_timeout_input = cx.new(|cx| {
+            let mut input = TextInput::new("30000", cx).with_on_event(move |action, _, cx| {
+                if matches!(action, TextInputAction::Changed) {
+                    ws_to.update(cx, |this, cx| this.on_req_settings_inputs_changed(cx));
+                }
+            });
+            input.set_value("30000", cx);
+            input
+        });
+
+        let ws_px = cx.entity().clone();
+        let req_proxy_input = cx.new(|cx| {
+            TextInput::new("Optional override (e.g. http://127.0.0.1:8080)", cx).with_on_event(
+                move |action, _, cx| {
+                    if matches!(action, TextInputAction::Changed) {
+                        ws_px.update(cx, |this, cx| this.on_req_settings_inputs_changed(cx));
+                    }
+                },
+            )
+        });
+
+        let ws_rs = cx.entity().clone();
+        let resp_search_input = cx.new(|cx| {
+            TextInput::new("Search response...", cx).with_on_event(move |action, _, cx| {
+                if matches!(action, TextInputAction::Changed) {
+                    ws_rs.update(cx, |_, cx| cx.notify());
+                } else if matches!(action, TextInputAction::Escape) {
+                    ws_rs.update(cx, |this, cx| {
+                        this.resp_search_open = false;
+                        cx.notify();
+                    });
+                }
+            })
+        });
+
         Self {
             tabs: vec![initial_tab],
             active_tab_id: tab_id,
@@ -246,6 +300,7 @@ impl WorkspaceStore {
             headers_table,
             body_form_table,
             body_editor,
+            graphql_vars_editor,
             response_editor,
             bearer_input,
             basic_user_input,
@@ -253,6 +308,11 @@ impl WorkspaceStore {
             api_key_name_input,
             api_key_value_input,
             raw_ct_input,
+            binary_path_input,
+            req_timeout_input,
+            req_proxy_input,
+            resp_search_input,
+            resp_search_open: false,
             syncing: false,
         }
     }
@@ -272,8 +332,12 @@ impl WorkspaceStore {
         let params = from_kv_entries(self.params_table.read(cx).entries(cx));
         let headers = from_kv_entries(self.headers_table.read(cx).entries(cx));
         let body_text = self.body_editor.read(cx).content();
+        let gql_vars = self.graphql_vars_editor.read(cx).content();
         let form_fields = from_kv_entries(self.body_form_table.read(cx).entries(cx));
         let raw_ct = self.raw_ct_input.read(cx).value().to_string();
+        let binary_path = self.binary_path_input.read(cx).value().to_string();
+        let timeout_str = self.req_timeout_input.read(cx).value().to_string();
+        let proxy_str = self.req_proxy_input.read(cx).value().trim().to_string();
         let bearer = self.bearer_input.read(cx).value().to_string();
         let basic_u = self.basic_user_input.read(cx).value().to_string();
         let basic_p = self.basic_pass_input.read(cx).value().to_string();
@@ -284,6 +348,14 @@ impl WorkspaceStore {
             tab.request.url = url;
             tab.request.params = params;
             tab.request.headers = headers;
+            if let Ok(ms) = timeout_str.trim().parse::<u64>() {
+                tab.request.settings.timeout_ms = ms.max(1000);
+            }
+            tab.request.settings.proxy_url = if proxy_str.is_empty() {
+                None
+            } else {
+                Some(proxy_str)
+            };
             match &mut tab.request.body {
                 BodyConfig::None => {}
                 BodyConfig::Json { content } => *content = body_text,
@@ -295,6 +367,12 @@ impl WorkspaceStore {
                     *content_type = raw_ct;
                 }
                 BodyConfig::FormUrlEncoded { fields } => *fields = form_fields,
+                BodyConfig::Multipart { .. } => {}
+                BodyConfig::Binary { path } => *path = binary_path,
+                BodyConfig::GraphQl { query, variables } => {
+                    *query = body_text;
+                    *variables = gql_vars;
+                }
             }
             match &mut tab.request.auth {
                 AuthConfig::None => {}
@@ -358,7 +436,29 @@ impl WorkspaceStore {
                 self.body_form_table
                     .update(cx, |t, cx| t.set_entries(to_kv_entries(fields), cx));
             }
+            BodyConfig::Multipart { .. } => {}
+            BodyConfig::Binary { path } => {
+                let p = path.clone();
+                self.binary_path_input.update(cx, |i, cx| i.set_value(p, cx));
+            }
+            BodyConfig::GraphQl { query, variables } => {
+                let q = query.clone();
+                let v = variables.clone();
+                self.body_editor.update(cx, |e, cx| {
+                    e.set_language("query.graphql", cx);
+                    e.reset_content(&q, cx);
+                });
+                self.graphql_vars_editor.update(cx, |e, cx| {
+                    e.set_language("vars.json", cx);
+                    e.reset_content(&v, cx);
+                });
+            }
         }
+
+        let to_str = req.settings.timeout_ms.to_string();
+        let px_str = req.settings.proxy_url.clone().unwrap_or_default();
+        self.req_timeout_input.update(cx, |i, cx| i.set_value(to_str, cx));
+        self.req_proxy_input.update(cx, |i, cx| i.set_value(px_str, cx));
 
         match &req.auth {
             AuthConfig::None => {}
@@ -522,6 +622,7 @@ impl WorkspaceStore {
         let prev_content = self.body_editor.read(cx).content();
         let raw_ct = self.raw_ct_input.read(cx).value().to_string();
         let form_fields = from_kv_entries(self.body_form_table.read(cx).entries(cx));
+        let binary_path = self.binary_path_input.read(cx).value().to_string();
 
         if let Some(tab) = self.active_tab_mut() {
             tab.request.body = match kind {
@@ -544,10 +645,136 @@ impl WorkspaceStore {
                 BodyKind::FormUrlEncoded => BodyConfig::FormUrlEncoded {
                     fields: form_fields,
                 },
+                BodyKind::Multipart => BodyConfig::Multipart { fields: Vec::new() },
+                BodyKind::Binary => BodyConfig::Binary {
+                    path: binary_path,
+                },
+                BodyKind::GraphQl => BodyConfig::GraphQl {
+                    query: "query {\n  \n}".to_string(),
+                    variables: "{}".to_string(),
+                },
             };
             tab.dirty = true;
         }
         self.load_active_editors(cx);
+        cx.notify();
+    }
+
+    fn on_binary_path_changed(&mut self, cx: &mut Context<Self>) {
+        if self.syncing {
+            return;
+        }
+        let path = self.binary_path_input.read(cx).value().to_string();
+        if let Some(tab) = self.active_tab_mut() {
+            if let BodyConfig::Binary { path: p } = &mut tab.request.body {
+                *p = path;
+                tab.dirty = true;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn set_binary_path(&mut self, path: String, cx: &mut Context<Self>) {
+        self.binary_path_input
+            .update(cx, |i, cx| i.set_value(path.clone(), cx));
+        if let Some(tab) = self.active_tab_mut() {
+            if let BodyConfig::Binary { path: p } = &mut tab.request.body {
+                *p = path;
+                tab.dirty = true;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn add_multipart_field(&mut self, is_file: bool, key: String, value: String, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            if let BodyConfig::Multipart { fields } = &mut tab.request.body {
+                let field = if is_file {
+                    MultipartField::file(key, value)
+                } else {
+                    MultipartField::text(key, value)
+                };
+                fields.push(field);
+                tab.dirty = true;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn remove_multipart_field(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            if let BodyConfig::Multipart { fields } = &mut tab.request.body {
+                if idx < fields.len() {
+                    fields.remove(idx);
+                    tab.dirty = true;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_multipart_field(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            if let BodyConfig::Multipart { fields } = &mut tab.request.body {
+                if let Some(f) = fields.get_mut(idx) {
+                    f.enabled = !f.enabled;
+                    tab.dirty = true;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn set_multipart_file_path(&mut self, idx: usize, path: String, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            if let BodyConfig::Multipart { fields } = &mut tab.request.body {
+                if let Some(f) = fields.get_mut(idx) {
+                    f.value = path;
+                    f.is_file = true;
+                    tab.dirty = true;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_req_settings_inputs_changed(&mut self, cx: &mut Context<Self>) {
+        if self.syncing {
+            return;
+        }
+        self.flush_active_editors(cx);
+        if let Some(tab) = self.active_tab_mut() {
+            tab.dirty = true;
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_req_redirects(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.request.settings.follow_redirects = !tab.request.settings.follow_redirects;
+            tab.dirty = true;
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_req_verify_ssl(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.request.settings.verify_ssl = !tab.request.settings.verify_ssl;
+            tab.dirty = true;
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_req_cookie_jar(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.request.settings.use_cookie_jar = !tab.request.settings.use_cookie_jar;
+            tab.dirty = true;
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_resp_search(&mut self, cx: &mut Context<Self>) {
+        self.resp_search_open = !self.resp_search_open;
         cx.notify();
     }
 
@@ -639,6 +866,17 @@ impl WorkspaceStore {
     }
 
     pub fn close_tab(&mut self, id: String, cx: &mut Context<Self>) {
+        let is_dirty = self.tabs.iter().any(|t| t.id == id && t.dirty);
+        if is_dirty {
+            app_store(cx).update(cx, |s, cx| {
+                s.open_modal(ActiveModal::ConfirmCloseTab(id), cx);
+            });
+            return;
+        }
+        self.force_close_tab(id, cx);
+    }
+
+    pub fn force_close_tab(&mut self, id: String, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
             if let Some(tok) = &tab.cancel_token {
                 tok.cancel();
@@ -747,9 +985,19 @@ impl WorkspaceStore {
     pub fn send_active_request(&mut self, cx: &mut Context<Self>) {
         self.flush_active_editors(cx);
         let store = app_store(cx);
-        let (rt, vars) = {
+        let (rt, vars, cookie_jar, global_proxy) = {
             let s = store.read(cx);
-            (s.rt.clone(), s.active_vars())
+            let jar = if s.settings.use_cookie_jar {
+                Some(s.cookie_jar.clone())
+            } else {
+                None
+            };
+            let proxy = if s.settings.proxy_url.trim().is_empty() {
+                None
+            } else {
+                Some(s.settings.proxy_url.clone())
+            };
+            (s.rt.clone(), s.active_vars(), jar, proxy)
         };
         let tab_id = self.active_tab_id.clone();
         let cancel = CancellationToken::new();
@@ -770,7 +1018,10 @@ impl WorkspaceStore {
         let req_for_hist = req.clone();
         rt.spawn_to_gpui(
             cx,
-            async move { send_request(&req, &vars, cancel).await },
+            async move {
+                send_request_with_options(&req, &vars, cancel, cookie_jar, global_proxy.as_deref())
+                    .await
+            },
             move |this, result, cx| {
                 let is_active = this.active_tab_id == tab_id;
                 let mut record = None;

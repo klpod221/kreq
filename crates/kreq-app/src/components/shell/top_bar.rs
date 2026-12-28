@@ -19,7 +19,8 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
     let store = store_entity.read(cx);
     let sidebar_open = store.sidebar_open;
     let layout_horizontal = store.layout_horizontal;
-    let active_modal = store.active_modal;
+    let active_modal = store.active_modal.clone();
+    let update_available = store.latest_update.as_ref().filter(|u| u.available).cloned();
     let active_env_id = store.active_env_id.clone();
     let env_options: Vec<SelectOption> = std::iter::once(SelectOption::new("", "No Environment"))
         .chain(
@@ -225,6 +226,19 @@ pub fn render_top_bar(cx: &App) -> impl IntoElement {
                         },
                     )),
                 )
+                .when_some(update_available, |el, upd| {
+                    let url = upd.release_url.clone();
+                    let label = format!("v{}", upd.latest_version);
+                    el.child(
+                        Button::new("topbar-update-btn", label)
+                            .xs()
+                            .primary()
+                            .icon("download")
+                            .on_click(move |_, _| {
+                                let _ = open::that(&url);
+                            }),
+                    )
+                })
                 .child(
                     Button::icon_only("topbar-env-btn", "layers")
                         .xs()

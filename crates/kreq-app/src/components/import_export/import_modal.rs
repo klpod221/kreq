@@ -188,11 +188,42 @@ impl Render for ImportModal {
         };
 
         let store_cancel = store_close.clone();
+        let self_file = cx.entity().clone();
         let footer = div()
             .flex()
             .items_center()
             .justify_end()
             .gap_2()
+            .child(
+                Button::new("imp-open-file", "Open File...")
+                    .sm()
+                    .icon("folder-open")
+                    .on_click(move |_, cx| {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("API Specs", &["json", "yaml", "yml", "txt"])
+                            .pick_file()
+                        {
+                            match std::fs::read_to_string(&path) {
+                                Ok(contents) => {
+                                    self_file.update(cx, |this, cx| {
+                                        this.tab = ImportTab::Paste;
+                                        this.error = None;
+                                        this.editor.update(cx, |e, cx| {
+                                            e.reset_content(&contents, cx);
+                                        });
+                                        cx.notify();
+                                    });
+                                }
+                                Err(e) => {
+                                    self_file.update(cx, |this, cx| {
+                                        this.error = Some(format!("Failed to read file: {e}"));
+                                        cx.notify();
+                                    });
+                                }
+                            }
+                        }
+                    }),
+            )
             .child(Button::new("imp-cancel", "Cancel").sm().on_click(move |_, cx| {
                 store_cancel.update(cx, |s, cx| s.close_modal(cx));
             }))

@@ -24,21 +24,32 @@ enum SettingsTab {
 pub struct SettingsModal {
     tab: SettingsTab,
     timeout_input: Entity<TextInput>,
+    proxy_input: Entity<TextInput>,
     about: Entity<AboutModal>,
 }
 
 impl SettingsModal {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let timeout_ms = app_store(cx).read(cx).settings.default_timeout_ms;
+        let (timeout_ms, proxy_url) = {
+            let st = &app_store(cx).read(cx).settings;
+            (st.default_timeout_ms, st.proxy_url.clone())
+        };
         let timeout_input = cx.new(|cx| {
             let mut input = TextInput::new("30000", cx).size(ControlSize::Sm);
             input.set_value(timeout_ms.to_string(), cx);
+            input
+        });
+        let proxy_input = cx.new(|cx| {
+            let mut input =
+                TextInput::new("http://127.0.0.1:8080 (optional)", cx).size(ControlSize::Sm);
+            input.set_value(proxy_url, cx);
             input
         });
         let about = cx.new(AboutModal::new);
         Self {
             tab: SettingsTab::Appearance,
             timeout_input,
+            proxy_input,
             about,
         }
     }
@@ -197,9 +208,13 @@ impl Render for SettingsModal {
             }
             SettingsTab::Http => {
                 let s_ssl = store_ent.clone();
+                let s_ck = store_ent.clone();
+                let s_ck_clear = store_ent.clone();
                 let s_save = store_ent.clone();
                 let timeout_input = self.timeout_input.clone();
                 let timeout_input_read = self.timeout_input.clone();
+                let proxy_input = self.proxy_input.clone();
+                let proxy_input_read = self.proxy_input.clone();
 
                 div()
                     .flex_1()
@@ -229,6 +244,44 @@ impl Render for SettingsModal {
                                         SettingRow::new("Default Timeout (ms)")
                                             .description("Timeout applied to outgoing requests.")
                                             .control(div().w(px(120.0)).child(timeout_input)),
+                                    )
+                                    .child(divider(cx))
+                                    .child(
+                                        SettingRow::new("Global Proxy URL")
+                                            .description("HTTP/HTTPS/SOCKS proxy for all requests.")
+                                            .control(div().w(px(220.0)).child(proxy_input)),
+                                    )
+                                    .child(divider(cx))
+                                    .child(
+                                        SettingRow::new("Session Cookie Jar")
+                                            .description("Persist cookies across requests in memory.")
+                                            .control(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        Button::new("set-clear-cookies", "Clear")
+                                                            .xs()
+                                                            .on_click(move |_, cx| {
+                                                                s_ck_clear.update(cx, |s, cx| {
+                                                                    s.clear_cookie_jar(cx)
+                                                                });
+                                                            }),
+                                                    )
+                                                    .child(toggle_switch(
+                                                        "set-cookie-jar-toggle",
+                                                        settings.use_cookie_jar,
+                                                        move |_, cx| {
+                                                            s_ck.update(cx, |s, cx| {
+                                                                let mut st = s.settings.clone();
+                                                                st.use_cookie_jar =
+                                                                    !st.use_cookie_jar;
+                                                                s.update_settings(st, cx);
+                                                            });
+                                                        },
+                                                    )),
+                                            ),
                                     )
                                     .child(divider(cx))
                                     .child(
@@ -270,10 +323,16 @@ impl Render for SettingsModal {
                                             .value()
                                             .trim()
                                             .to_string();
+                                        let proxy = proxy_input_read
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_string();
                                         let ms = raw.parse::<u64>().unwrap_or(30_000).max(1000);
                                         s_save.update(cx, |s, cx| {
                                             let mut st = s.settings.clone();
                                             st.default_timeout_ms = ms;
+                                            st.proxy_url = proxy;
                                             s.update_settings(st, cx);
                                             s.push_toast(
                                                 ToastKind::Success,

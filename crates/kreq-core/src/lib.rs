@@ -9,7 +9,7 @@ pub mod state;
 pub mod storage;
 pub mod variables;
 
-pub use http::{send_request, HttpError};
+pub use http::{new_cookie_jar, send_request, send_request_with_options, CookieJar, HttpError};
 pub use models::*;
 pub use state::AppState;
 pub use storage::{DatabaseService, StorageError};

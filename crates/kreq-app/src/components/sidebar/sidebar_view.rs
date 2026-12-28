@@ -287,6 +287,66 @@ impl Render for SidebarView {
                                                     )
                                                     .icon("plus"),
                                                     ContextMenuItem::new(
+                                                        "col-ctx-export-file",
+                                                        "Export to File...",
+                                                        {
+                                                            let col_f = col_m.clone();
+                                                            let reqs_f = export_reqs.clone();
+                                                            move |_, cx| {
+                                                                let default_name = format!(
+                                                                    "{}.kreq.json",
+                                                                    col_f
+                                                                        .name
+                                                                        .to_lowercase()
+                                                                        .replace(' ', "-")
+                                                                );
+                                                                if let Some(path) =
+                                                                    rfd::FileDialog::new()
+                                                                        .set_file_name(default_name)
+                                                                        .save_file()
+                                                                {
+                                                                    let json = export_kreq_json(
+                                                                        &col_f, &reqs_f,
+                                                                    );
+                                                                    match std::fs::write(
+                                                                        &path, json,
+                                                                    ) {
+                                                                        Ok(()) => {
+                                                                            app_store(cx).update(
+                                                                                cx,
+                                                                                |s, cx| {
+                                                                                    s.push_toast(
+                                                                                        ToastKind::Success,
+                                                                                        format!(
+                                                                                            "Exported to {}",
+                                                                                            path.display()
+                                                                                        ),
+                                                                                        cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                        }
+                                                                        Err(e) => {
+                                                                            app_store(cx).update(
+                                                                                cx,
+                                                                                |s, cx| {
+                                                                                    s.push_toast(
+                                                                                        ToastKind::Error,
+                                                                                        format!(
+                                                                                            "Export failed: {e}"
+                                                                                        ),
+                                                                                        cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                    )
+                                                    .icon("save"),
+                                                    ContextMenuItem::new(
                                                         "col-ctx-export",
                                                         "Copy Export JSON",
                                                         move |_, cx| {

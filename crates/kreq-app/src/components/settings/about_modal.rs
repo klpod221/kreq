@@ -1,11 +1,13 @@
 // Copyright (C) 2026 Bùi Thanh Xuân (klpod221)
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::theme::Theme;
-use crate::ui::{icon, Badge};
+use crate::state::app_store;
+use crate::theme::{Theme, ThemeColors};
+use crate::ui::{icon, Badge, Button};
+use gpui::prelude::FluentBuilder;
 use gpui::{
     div, img, linear_color_stop, linear_gradient, px, rgb, rgba, Context, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Rgba,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window,
 };
 
@@ -40,10 +42,7 @@ fn info_link_row(
     label: &'static str,
     value: &'static str,
     url: &'static str,
-    text_primary: Rgba,
-    text_secondary: Rgba,
-    text_muted: Rgba,
-    text_dim: Rgba,
+    c: ThemeColors,
 ) -> impl IntoElement {
     div()
         .flex()
@@ -55,8 +54,8 @@ fn info_link_row(
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_color(text_muted)
-                .child(icon(left_icon, 14.0, text_muted))
+                .text_color(c.text_muted)
+                .child(icon(left_icon, 14.0, c.text_muted))
                 .child(label),
         )
         .child(
@@ -65,11 +64,11 @@ fn info_link_row(
                 .items_center()
                 .gap_1p5()
                 .cursor_pointer()
-                .text_color(text_secondary)
+                .text_color(c.text_secondary)
                 .font_weight(FontWeight::MEDIUM)
-                .hover(move |s| s.text_color(text_primary))
+                .hover(move |s| s.text_color(c.text_primary))
                 .child(value)
-                .child(icon("external-link", 12.0, text_dim))
+                .child(icon("external-link", 12.0, c.text_dim))
                 .on_mouse_down(MouseButton::Left, move |_, _, _| {
                     let _ = open::that(url);
                 }),
@@ -80,6 +79,12 @@ impl Render for AboutModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::active(cx);
         let c = theme.colors;
+        let store_ent = app_store(cx);
+        let (checking_update, latest_update) = {
+            let s = store_ent.read(cx);
+            (s.checking_update, s.latest_update.clone())
+        };
+        let store_chk = store_ent;
         let pink_text = rgb(if theme.is_light { PINK_TEXT_LIGHT } else { PINK_TEXT });
         let amber_text = rgb(if theme.is_light { AMBER_TEXT_LIGHT } else { AMBER_TEXT });
         let rose_text = rgb(if theme.is_light { ROSE_TEXT_LIGHT } else { ROSE_TEXT });
@@ -132,6 +137,47 @@ impl Render for AboutModal {
                             .text_color(c.text_muted)
                             .text_center()
                             .child("Modern Pure-Rust API Client built with GPUI"),
+                    )
+                    .child(
+                        div()
+                            .mt_2p5()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(
+                                Button::new(
+                                    "about-check-updates",
+                                    if checking_update {
+                                        "Checking..."
+                                    } else {
+                                        "Check for Updates"
+                                    },
+                                )
+                                .xs()
+                                .icon("refresh-cw")
+                                .on_click(move |_, cx| {
+                                    store_chk.update(cx, |s, cx| s.check_for_updates(false, cx));
+                                }),
+                            )
+                            .when_some(
+                                latest_update.filter(|u| u.available),
+                                |el, upd| {
+                                    let url = upd.release_url;
+                                    el.child(
+                                        Button::new(
+                                            "about-open-update",
+                                            format!("Download v{}", upd.latest_version),
+                                        )
+                                        .xs()
+                                        .primary()
+                                        .icon("download")
+                                        .on_click(move |_, _| {
+                                            let _ = open::that(&url);
+                                        }),
+                                    )
+                                },
+                            ),
                     ),
             )
             // Links & Author card
@@ -150,10 +196,7 @@ impl Render for AboutModal {
                         "Author",
                         "Bùi Thanh Xuân (klpod221)",
                         "https://klpod221.com",
-                        c.text_primary,
-                        c.text_secondary,
-                        c.text_muted,
-                        c.text_dim,
+                        c,
                     ))
                     .child(div().h(px(1.0)).w_full().bg(c.border_subtle))
                     .child(info_link_row(
@@ -161,10 +204,7 @@ impl Render for AboutModal {
                         "Repository",
                         "klpod221/kreq",
                         "https://github.com/klpod221/kreq",
-                        c.text_primary,
-                        c.text_secondary,
-                        c.text_muted,
-                        c.text_dim,
+                        c,
                     )),
             )
             // Support KReq card

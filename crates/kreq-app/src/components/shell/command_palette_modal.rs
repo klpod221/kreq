@@ -136,7 +136,7 @@ impl Render for CommandPaletteModal {
                                 )
                                 .on_click(move |_, cx| {
                                     app_store(cx).update(cx, |s, cx| s.close_modal(cx));
-                                    match action {
+                                    match &action {
                                         ActiveModalAction::NewTab => {
                                             workspace_store(cx).update(cx, |w, cx| w.new_tab(cx));
                                         }
@@ -149,6 +149,7 @@ impl Render for CommandPaletteModal {
                                                 .update(cx, |w, cx| w.save_active_request(cx));
                                         }
                                         ActiveModalAction::OpenModal(m) => {
+                                            let m = m.clone();
                                             app_store(cx).update(cx, |s, cx| s.open_modal(m, cx));
                                         }
                                         ActiveModalAction::ToggleTheme => {
@@ -213,7 +214,7 @@ impl Render for CommandPaletteModal {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ActiveModalAction {
     NewTab,
     Send,

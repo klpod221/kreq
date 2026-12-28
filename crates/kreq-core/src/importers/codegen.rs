@@ -117,6 +117,30 @@ fn gen_fetch_js(req: &RequestData, vars: &HashMap<String, String>) -> String {
             }
             s.push_str("  }),\n");
         }
+        BodyConfig::Multipart { fields } => {
+            s.push_str("  // FormData:\n");
+            for f in fields.iter().filter(|f| f.enabled && !f.key.trim().is_empty()) {
+                let k = resolve_template(f.key.trim(), vars);
+                let v = resolve_template(&f.value, vars);
+                let tag = if f.is_file { "file" } else { "text" };
+                s.push_str(&format!("  //   [{tag}] {k} = {v}\n"));
+            }
+        }
+        BodyConfig::Binary { path } => {
+            let p = resolve_template(path.trim(), vars);
+            s.push_str(&format!("  // binary body from file: {p}\n"));
+        }
+        BodyConfig::GraphQl { query, variables } => {
+            let q = resolve_template(query, vars);
+            let v_raw = resolve_template(variables.trim(), vars);
+            let v_val = if v_raw.is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_str(&v_raw).unwrap_or_else(|_| serde_json::json!({}))
+            };
+            let payload = serde_json::json!({ "query": q, "variables": v_val }).to_string();
+            s.push_str(&format!("  body: JSON.stringify({payload}),\n"));
+        }
         BodyConfig::None => {}
     }
     s.push_str("});\n\nconst data = await response.text();\nconsole.log(response.status, data);");
@@ -159,6 +183,34 @@ fn gen_rust_reqwest(req: &RequestData, vars: &HashMap<String, String>) -> String
             }
             s.push_str("    ])\n");
         }
+        BodyConfig::Multipart { fields } => {
+            s.push_str("    .multipart(\n        reqwest::multipart::Form::new()\n");
+            for f in fields.iter().filter(|f| f.enabled && !f.key.trim().is_empty()) {
+                let k = resolve_template(f.key.trim(), vars);
+                let v = resolve_template(&f.value, vars);
+                if f.is_file {
+                    s.push_str(&format!("            .file({k:?}, {v:?}).await?\n"));
+                } else {
+                    s.push_str(&format!("            .text({k:?}, {v:?})\n"));
+                }
+            }
+            s.push_str("    )\n");
+        }
+        BodyConfig::Binary { path } => {
+            let p = resolve_template(path.trim(), vars);
+            s.push_str(&format!("    .body(tokio::fs::read({p:?}).await?)\n"));
+        }
+        BodyConfig::GraphQl { query, variables } => {
+            let q = resolve_template(query, vars);
+            let v_raw = resolve_template(variables.trim(), vars);
+            let v_val = if v_raw.is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_str(&v_raw).unwrap_or_else(|_| serde_json::json!({}))
+            };
+            let payload = serde_json::json!({ "query": q, "variables": v_val }).to_string();
+            s.push_str(&format!("    .header(\"Content-Type\", \"application/json\")\n    .body({payload:?})\n"));
+        }
         BodyConfig::None => {}
     }
     s.push_str("    .send()\n    .await?;\n\nprintln!(\"{}\", response.text().await?);");
@@ -197,6 +249,30 @@ fn gen_python_requests(req: &RequestData, vars: &HashMap<String, String>) -> Str
                 ));
             }
             s.push_str("    },\n");
+        }
+        BodyConfig::Multipart { fields } => {
+            s.push_str("    # multipart fields:\n");
+            for f in fields.iter().filter(|f| f.enabled && !f.key.trim().is_empty()) {
+                let k = resolve_template(f.key.trim(), vars);
+                let v = resolve_template(&f.value, vars);
+                let tag = if f.is_file { "file" } else { "text" };
+                s.push_str(&format!("    #   [{tag}] {k} = {v}\n"));
+            }
+        }
+        BodyConfig::Binary { path } => {
+            let p = resolve_template(path.trim(), vars);
+            s.push_str(&format!("    data=open({p:?}, \"rb\"),\n"));
+        }
+        BodyConfig::GraphQl { query, variables } => {
+            let q = resolve_template(query, vars);
+            let v_raw = resolve_template(variables.trim(), vars);
+            let v_val = if v_raw.is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_str(&v_raw).unwrap_or_else(|_| serde_json::json!({}))
+            };
+            let payload = serde_json::json!({ "query": q, "variables": v_val }).to_string();
+            s.push_str(&format!("    headers={{\"Content-Type\": \"application/json\"}},\n    data={payload:?},\n"));
         }
         BodyConfig::None => {}
     }

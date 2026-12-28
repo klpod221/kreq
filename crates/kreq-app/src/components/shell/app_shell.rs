@@ -11,8 +11,8 @@ use crate::components::sidebar::SidebarView;
 use crate::state::{app_store, workspace_store, ActiveModal};
 use crate::theme::Theme;
 use crate::ui::{
-    render_context_menu_overlay, render_toast_stack, ContextMenuStore, ContextMenuStoreHandle,
-    ResizeHandle,
+    render_context_menu_overlay, render_toast_stack, Button, ContextMenuStore,
+    ContextMenuStoreHandle, Modal, ResizeHandle,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -35,10 +35,10 @@ impl AppShell {
 
         let store = app_store(cx);
         cx.observe(&store, |this, store, cx| {
-            let desired = store.read(cx).active_modal;
-            let current = this.active_modal.as_ref().map(|(m, _)| *m);
-            if current != Some(desired) {
-                this.active_modal = match desired {
+            let desired = store.read(cx).active_modal.clone();
+            let current = this.active_modal.as_ref().map(|(m, _)| m.clone());
+            if current.as_ref() != Some(&desired) {
+                this.active_modal = match desired.clone() {
                     ActiveModal::None => None,
                     ActiveModal::Environments => {
                         Some((desired, AnyView::from(cx.new(EnvironmentModal::new))))
@@ -55,6 +55,7 @@ impl AppShell {
                     ActiveModal::CommandPalette => {
                         Some((desired, AnyView::from(cx.new(CommandPaletteModal::new))))
                     }
+                    ActiveModal::ConfirmCloseTab(_) => None,
                 };
             }
             cx.notify();
@@ -75,10 +76,13 @@ impl AppShell {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key.as_str() == "escape" && self.active_modal.is_some() {
-            app_store(cx).update(cx, |s, cx| s.close_modal(cx));
-            cx.stop_propagation();
-            return;
+        if event.keystroke.key.as_str() == "escape" {
+            let has_modal = app_store(cx).read(cx).active_modal != ActiveModal::None;
+            if has_modal {
+                app_store(cx).update(cx, |s, cx| s.close_modal(cx));
+                cx.stop_propagation();
+                return;
+            }
         }
         let mods = &event.keystroke.modifiers;
         let ctrl = mods.control || mods.platform;
@@ -112,6 +116,10 @@ impl AppShell {
                 app_store(cx).update(cx, |s, cx| s.open_modal(ActiveModal::CommandPalette, cx));
                 cx.stop_propagation();
             }
+            "f" => {
+                workspace_store(cx).update(cx, |w, cx| w.toggle_resp_search(cx));
+                cx.stop_propagation();
+            }
             _ => {}
         }
     }
@@ -128,9 +136,14 @@ impl Render for AppShell {
         let theme = Theme::active(cx);
         let c = theme.colors;
         let store_ent = app_store(cx);
-        let (sidebar_open, layout_horizontal, toasts) = {
+        let (sidebar_open, layout_horizontal, toasts, active_modal_state) = {
             let s = store_ent.read(cx);
-            (s.sidebar_open, s.layout_horizontal, s.toasts.clone())
+            (
+                s.sidebar_open,
+                s.layout_horizontal,
+                s.toasts.clone(),
+                s.active_modal.clone(),
+            )
         };
 
         let self_move = cx.entity().clone();
@@ -216,6 +229,58 @@ impl Render for AppShell {
 
         let root = if let Some((_, modal_view)) = &self.active_modal {
             root.child(modal_view.clone())
+        } else if let ActiveModal::ConfirmCloseTab(tab_id) = active_modal_state {
+            let tid_save = tab_id.clone();
+            let tid_disc = tab_id;
+            let s_close = store_ent.clone();
+            let s_save = store_ent.clone();
+            let s_disc = store_ent.clone();
+            let footer = div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(Button::new("cct-cancel", "Cancel").sm().on_click(move |_, cx| {
+                    s_close.update(cx, |s, cx| s.close_modal(cx));
+                }))
+                .child(
+                    Button::new("cct-discard", "Discard")
+                        .sm()
+                        .danger()
+                        .on_click(move |_, cx| {
+                            s_disc.update(cx, |s, cx| s.close_modal(cx));
+                            workspace_store(cx).update(cx, |w, cx| {
+                                w.force_close_tab(tid_disc.clone(), cx);
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("cct-save", "Save & Close")
+                        .sm()
+                        .primary()
+                        .on_click(move |_, cx| {
+                            s_save.update(cx, |s, cx| s.close_modal(cx));
+                            workspace_store(cx).update(cx, |w, cx| {
+                                w.select_tab(tid_save.clone(), cx);
+                                w.save_active_request(cx);
+                                w.force_close_tab(tid_save.clone(), cx);
+                            });
+                        }),
+                );
+            let s_on_close = store_ent.clone();
+            let body = div()
+                .p_4()
+                .text_xs()
+                .text_color(c.text_muted)
+                .child("This tab has unsaved changes. Your edits will be lost if you close without saving.");
+            root.child(
+                Modal::new("Unsaved Changes", gpui::px(420.0), gpui::px(180.0), body)
+                    .icon("triangle-alert")
+                    .footer(footer)
+                    .on_close(move |_, cx| {
+                        s_on_close.update(cx, |s, cx| s.close_modal(cx));
+                    }),
+            )
         } else {
             root
         };
