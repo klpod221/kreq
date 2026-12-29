@@ -36,6 +36,7 @@ Perfect for backend engineers, AI developers, and anyone who wants one crisp, ke
 - [📦 Installation](#-installation)
 - [🚀 Development](#-development)
 - [🤝 Contributing](#-contributing)
+- [❗ Known Issues](#-known-issues)
 - [📝 License](#-license)
 - [👤 Author](#-author)
 - [🙏 Acknowledgments](#-acknowledgments)
@@ -163,6 +164,10 @@ Contributions are welcome! Please follow these guidelines:
 3. Commit your changes (`git commit -m 'Add amazing feature'`)
 4. Push to the branch (`git push origin feature/amazing-feature`)
 5. Open a Pull Request
+
+## ❗ Known Issues
+
+- **macOS signing & notarization**: macOS builds are **not signed/notarized yet** due to Apple Developer Program fees (**99 USD/year**). You can build from source or clear the quarantine flag after installing: `xattr -rd com.apple.quarantine /Applications/KReq.app`.
 
 ## 📝 License
 
